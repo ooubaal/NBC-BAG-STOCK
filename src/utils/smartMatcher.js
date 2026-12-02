@@ -37,15 +37,54 @@ function stringSimilarity(s1, s2) {
   return Math.max(0, 1 - dist / maxLen);
 }
 
-// Clean and tokenize text into words
-function tokenize(text) {
+// Normalize lot strings (e.g. "RC-0019", "RC 0019", "rc0019" -> "rc0019")
+function normalizeLotCode(str) {
+  if (!str) return '';
+  return String(str).toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+// Extract potential lot codes from OCR text (e.g. RC-0019, TC-0040, 26HK025, MP-0063)
+function extractLotCandidates(text) {
+  if (!text) return [];
+  const matches = text.match(/[a-z]{1,4}[-\s/]?\d{2,6}|[0-9]{2}[a-z]{2,4}\d{2,4}/gi) || [];
+  return Array.from(new Set(matches.map(m => normalizeLotCode(m)).filter(m => m.length >= 4)));
+}
+
+// Extract high-signal label values after "Item:", "Lot No.:", "Material:" etc.
+function extractLabeledKeywords(text) {
+  if (!text) return '';
+  const lines = text.split(/\r?\n/);
+  const extracted = [];
+  for (const line of lines) {
+    const m = line.match(/(?:item|product|description|material|lot\s*no\.?|batch)\s*[:：\-]?\s*(.+)/i);
+    if (m && m[1]) {
+      extracted.push(m[1].trim());
+    }
+  }
+  return extracted.join(' ').toLowerCase();
+}
+
+// Clean and tokenize text into meaningful words (ignores pure short numbers)
+function tokenize(text, includeShortNumbers = false) {
   if (!text) return [];
   return text
     .toLowerCase()
     .replace(/[^a-z0-9\u0E00-\u0E7F/.-]+/g, ' ')
     .split(/\s+/)
-    .filter(t => t.length >= 2);
+    .filter(t => {
+      if (t.length < 2) return false;
+      // Ignore pure numbers <= 3 digits unless explicitly requested (prevents "15", "27", "55" false positives)
+      if (!includeShortNumbers && /^\d{1,3}$/.test(t)) return false;
+      return true;
+    });
 }
+
+const STOP_WORDS = new Set([
+  'mm', 'cm', 'pcs', 'pc', 'qty', 'quantity', 'lot', 'no', 'mfd', 'exp',
+  'date', 'mold', 'number', 'made', 'in', 'thailand', 'co', 'ltd', 'inc',
+  'medical', 'technology', 'and', 'or', 'for', 'the', 'with', 'size', 'item',
+  'material', 'box', 'pack', 'unit', 'pcs.'
+]);
 
 /**
  * Match scanned text against inventory lots and registered items
@@ -60,9 +99,12 @@ export function matchScannedText(rawScannedText, inventory = [], registeredItems
   }
 
   const cleanScanned = rawScannedText.trim().toLowerCase();
-  const scannedTokens = tokenize(cleanScanned);
+  const compactScanned = normalizeLotCode(cleanScanned);
+  const labeledBoostText = extractLabeledKeywords(rawScannedText);
+  const scannedLotCodes = extractLotCandidates(rawScannedText);
+  const scannedTokens = tokenize(cleanScanned, false);
 
-  if (scannedTokens.length === 0) return [];
+  if (scannedTokens.length === 0 && scannedLotCodes.length === 0) return [];
 
   // Build candidate pool from inventory lots and registered items
   const candidatesMap = new Map();
@@ -118,24 +160,23 @@ export function matchScannedText(rawScannedText, inventory = [], registeredItems
     const reasons = [];
     let bestSearchTerm = candidate.itemName;
 
-    // A. Check Supplier Lot match (High value signal)
+    // A. Check Supplier Lot match (Exact, Normalized, or Pattern Fuzzy)
     if (candidate.supplierLot) {
       const sLotClean = candidate.supplierLot.trim().toLowerCase();
+      const sLotCompact = normalizeLotCode(sLotClean);
+
       if (sLotClean.length >= 3) {
-        if (cleanScanned.includes(sLotClean)) {
-          score += 75;
+        if (cleanScanned.includes(sLotClean) || (sLotCompact.length >= 4 && compactScanned.includes(sLotCompact))) {
+          score += 85;
           reasons.push(`ตรงกับ Supplier Lot: "${candidate.supplierLot}"`);
           bestSearchTerm = candidate.supplierLot;
         } else {
-          // Check token similarity for lot number (allow 1 typo)
-          const lotMatches = scannedTokens.some(t => {
-            if (Math.abs(t.length - sLotClean.length) <= 1) {
-              return stringSimilarity(t, sLotClean) >= 0.85;
-            }
-            return false;
-          });
-          if (lotMatches) {
-            score += 60;
+          // Check extracted lot codes (handles OCR confusion like RC-OO19 vs RC-0019)
+          const lotFuzzy = scannedLotCodes.some(code => stringSimilarity(code, sLotCompact) >= 0.8) ||
+            scannedTokens.some(t => Math.abs(t.length - sLotClean.length) <= 1 && stringSimilarity(t, sLotClean) >= 0.82);
+
+          if (lotFuzzy) {
+            score += 68;
             reasons.push(`ใกล้เคียงกับ Supplier Lot: "${candidate.supplierLot}"`);
             bestSearchTerm = candidate.supplierLot;
           }
@@ -146,8 +187,9 @@ export function matchScannedText(rawScannedText, inventory = [], registeredItems
     // B. Check In-house QC Lot match
     if (candidate.inhouseLot) {
       const inLotClean = candidate.inhouseLot.trim().toLowerCase();
-      if (inLotClean.length >= 3 && cleanScanned.includes(inLotClean)) {
-        score += 65;
+      const inLotCompact = normalizeLotCode(inLotClean);
+      if (inLotClean.length >= 3 && (cleanScanned.includes(inLotClean) || (inLotCompact.length >= 4 && compactScanned.includes(inLotCompact)))) {
+        score += 70;
         reasons.push(`ตรงกับ QC Lot: "${candidate.inhouseLot}"`);
         if (!bestSearchTerm || bestSearchTerm === candidate.itemName) {
           bestSearchTerm = candidate.inhouseLot;
@@ -159,68 +201,59 @@ export function matchScannedText(rawScannedText, inventory = [], registeredItems
     if (candidate.agreementId) {
       const agClean = candidate.agreementId.trim().toLowerCase();
       if (agClean.length >= 4 && cleanScanned.includes(agClean)) {
-        score += 55;
+        score += 60;
         reasons.push(`ตรงกับสัญญา: "${candidate.agreementId}"`);
       }
     }
 
-    // D. Check Item Name match (Token overlap + N-gram)
+    // D. Check Item Name match (Focus on meaningful alphabetic/Thai tokens)
     const nameClean = candidate.itemName.trim().toLowerCase();
-    const nameTokens = tokenize(nameClean);
+    const rawNameTokens = tokenize(nameClean, true);
+    const meaningfulNameTokens = rawNameTokens.filter(t => !STOP_WORDS.has(t) && !/^\d+$/.test(t) && t.length >= 3);
 
-    if (nameTokens.length > 0) {
+    if (meaningfulNameTokens.length > 0) {
       let matchedTokenCount = 0;
       const matchedWords = [];
 
-      nameTokens.forEach(nt => {
-        const isStopWord = ['mm', 'cm', 'x', 'and', 'or', 'for', 'the'].includes(nt);
-        if (isStopWord) return;
-
+      meaningfulNameTokens.forEach(nt => {
         if (scannedTokens.includes(nt) || cleanScanned.includes(nt)) {
-          matchedTokenCount++;
+          matchedTokenCount += 1;
           matchedWords.push(nt);
         } else {
-          const fuzzy = scannedTokens.some(st => stringSimilarity(st, nt) >= 0.85);
+          // Allow slight OCR typo on words >= 4 chars (e.g. "breakab1e" -> "breakable")
+          const fuzzy = scannedTokens.some(st => st.length >= 4 && stringSimilarity(st, nt) >= 0.78);
           if (fuzzy) {
-            matchedTokenCount += 0.8;
+            matchedTokenCount += 0.85;
             matchedWords.push(nt);
           }
         }
       });
 
-      const effectiveTokens = nameTokens.filter(t => !['mm', 'cm', 'x'].includes(t));
-      const matchRatio = matchedTokenCount / (effectiveTokens.length || 1);
+      const matchRatio = matchedTokenCount / meaningfulNameTokens.length;
 
-      // Check how much of the scanned query is satisfied by this item name
-      const queryTokensInName = scannedTokens.filter(st => {
-        if (['lot', 'exp', 'date', 'no', 'qty', 'mfg'].includes(st)) return false;
-        return nameTokens.some(nt => nt === st || stringSimilarity(nt, st) >= 0.85);
-      });
-      const queryMatchRatio = scannedTokens.length > 0 ? (queryTokensInName.length / scannedTokens.length) : 0;
+      // Boost if matched inside labeled lines like "Item: Breakable Pin"
+      const inLabeledBoost = labeledBoostText && meaningfulNameTokens.some(nt => labeledBoostText.includes(nt));
 
       if (cleanScanned.includes(nameClean)) {
-        score += 75;
+        score += 80;
         reasons.push(`พบชื่อพัสดุครบถ้วน`);
       } else if (matchRatio >= 0.75) {
-        score += 60;
-        reasons.push(`พบชื่อพัสดุส่วนใหญ่ (${matchedWords.slice(0, 3).join(' ')})`);
-      } else if (queryMatchRatio >= 0.8 && queryTokensInName.length >= 2) {
-        // Almost all user scanned text words are inside this product name! (e.g. "membrane port" inside "BLOOD BAG MEMBRANE PORT")
-        score += 70;
-        reasons.push(`คำค้นหาตรงกับชื่อสินค้า (${queryTokensInName.join(' ')})`);
-      } else if (matchRatio >= 0.4 || matchedTokenCount >= 2) {
-        score += 45;
+        score += 65 + (inLabeledBoost ? 15 : 0);
+        reasons.push(`พบชื่อพัสดุตรงกัน (${matchedWords.slice(0, 3).join(' ')})`);
+      } else if (matchRatio >= 0.45 || matchedTokenCount >= 2) {
+        score += 48 + (inLabeledBoost ? 12 : 0);
         reasons.push(`พบคำสำคัญ: ${matchedWords.slice(0, 3).join(' ')}`);
       } else if (matchedTokenCount >= 1 && matchedWords[0].length >= 5) {
-        score += 25;
-        reasons.push(`พบคีย์เวิร์ด: ${matchedWords[0]}`);
+        score += 38 + (inLabeledBoost ? 10 : 0);
+        reasons.push(`พบคีย์เวิร์ดสำคัญ: ${matchedWords[0]}`);
       }
     }
 
     // Normalize confidence to 0-99 range
     const confidence = Math.min(99, Math.round(score));
 
-    if (confidence >= 30) {
+    // Only keep meaningful matches (>= 40%) to avoid random false positives
+    if (confidence >= 40) {
       scoredResults.push({
         ...candidate,
         confidence,

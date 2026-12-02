@@ -18,7 +18,6 @@ const SmartCameraModal = ({
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [processStatus, setProcessStatus] = useState('');
-  const [recognizedText, setRecognizedText] = useState('');
   const [matches, setMatches] = useState([]);
   const [cameraError, setCameraError] = useState('');
 
@@ -135,7 +134,6 @@ const SmartCameraModal = ({
       return;
     }
 
-    setRecognizedText('');
     setMatches([]);
     setProcessStatus('');
     setCameraError('');
@@ -181,7 +179,7 @@ const SmartCameraModal = ({
     }
   };
 
-  // Preprocess image on canvas: crop to focus region, enhance contrast for faster OCR
+  // Preprocess image on canvas: smart resize + auto-levels grayscale contrast stretch (preserves anti-aliasing for Tesseract Otsu)
   const preprocessImage = (imageSource, isFileInput = false) => {
     const canvas = canvasRef.current || document.createElement('canvas');
     const ctx = canvas.getContext('2d');
@@ -191,36 +189,70 @@ const SmartCameraModal = ({
 
     if (!srcW || !srcH) return null;
 
-    // Viewfinder region: focus on the middle 70% width and 50% height
+    // Viewfinder region for live video: focus on middle 78% width and 60% height
     let cropX = 0;
     let cropY = 0;
     let cropW = srcW;
     let cropH = srcH;
 
     if (!isFileInput) {
-      cropX = Math.floor(srcW * 0.15);
-      cropY = Math.floor(srcH * 0.25);
-      cropW = Math.floor(srcW * 0.70);
-      cropH = Math.floor(srcH * 0.50);
+      cropX = Math.floor(srcW * 0.11);
+      cropY = Math.floor(srcH * 0.20);
+      cropW = Math.floor(srcW * 0.78);
+      cropH = Math.floor(srcH * 0.60);
     }
 
-    // Set canvas dimensions
-    canvas.width = cropW;
-    canvas.height = cropH;
+    // Smart resize: cap longest dimension at 1280px for fast, clean OCR without 12MP noise
+    const MAX_DIM = 1280;
+    let outW = cropW;
+    let outH = cropH;
+    if (outW > MAX_DIM || outH > MAX_DIM) {
+      const scale = MAX_DIM / Math.max(outW, outH);
+      outW = Math.round(outW * scale);
+      outH = Math.round(outH * scale);
+    }
 
-    // Draw cropped region
-    ctx.drawImage(imageSource, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+    canvas.width = outW;
+    canvas.height = outH;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
-    // Apply high contrast grayscale to dramatically improve OCR speed & accuracy
-    const imgData = ctx.getImageData(0, 0, cropW, cropH);
+    // Draw cropped & scaled region
+    ctx.drawImage(imageSource, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
+
+    // Compute luminance histogram for adaptive percentile contrast stretching (2%..98%)
+    const imgData = ctx.getImageData(0, 0, outW, outH);
     const d = imgData.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const avg = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      // High contrast thresholding
-      const contrast = avg > 120 ? 255 : 0;
-      d[i] = contrast;
-      d[i + 1] = contrast;
-      d[i + 2] = contrast;
+    const hist = new Uint32Array(256);
+    const totalPixels = outW * outH;
+    const gray = new Uint8Array(totalPixels);
+
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      gray[p] = lum;
+      hist[lum]++;
+    }
+
+    let low = 0;
+    let high = 255;
+    let acc = 0;
+    const lowCut = totalPixels * 0.02;
+    const highCut = totalPixels * 0.98;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc <= lowCut) low = v;
+      if (acc <= highCut) high = v;
+    }
+
+    const range = Math.max(1, high - low);
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      // Stretch contrast smoothly into full 0..255 grayscale range (let Tesseract handle adaptive binarization)
+      let val = Math.round(((gray[p] - low) * 255) / range);
+      if (val < 0) val = 0;
+      if (val > 255) val = 255;
+      d[i] = val;
+      d[i + 1] = val;
+      d[i + 2] = val;
     }
     ctx.putImageData(imgData, 0, 0);
 
@@ -253,8 +285,6 @@ const SmartCameraModal = ({
       setProcessStatus('กำลังวิเคราะห์รายละเอียด...');
       const { data } = await worker.recognize(processedCanvas);
       const text = data && data.text ? data.text.trim() : '';
-
-      setRecognizedText(text);
 
       if (!text) {
         setProcessStatus('ไม่พบตัวหนังสือในบริเวณกรอบ กรุณาลองจัดมุมกล้องอีกครั้ง');
@@ -625,20 +655,6 @@ const SmartCameraModal = ({
             }}>
               {isProcessing ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} color="#f59e0b" />}
               <span>{processStatus}</span>
-            </div>
-          )}
-
-          {/* Recognized text preview */}
-          {recognizedText && (
-            <div style={{
-              background: 'rgba(0, 0, 0, 0.25)',
-              padding: '0.6rem 0.85rem',
-              borderRadius: '8px',
-              border: '1px solid var(--glass-border)',
-              fontSize: '0.78rem'
-            }}>
-              <span style={{ color: 'var(--text-muted)' }}>ข้อความที่ตรวจพบ: </span>
-              <strong style={{ color: 'var(--text-primary)' }}>"{recognizedText.replace(/\n+/g, ' ')}"</strong>
             </div>
           )}
 
