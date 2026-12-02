@@ -9,7 +9,8 @@ const SmartCameraModal = ({
   inventory = [],
   items = []
 }) => {
-  const [stream, setStream] = useState(null);
+  const [isStreamReady, setIsStreamReady] = useState(false);
+  const [isCameraLoading, setIsCameraLoading] = useState(false);
   const [devices, setDevices] = useState([]);
   const [currentDeviceId, setCurrentDeviceId] = useState(null);
   const [torchOn, setTorchOn] = useState(false);
@@ -23,64 +24,111 @@ const SmartCameraModal = ({
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const streamRef = useRef(null);
   const tesseractWorkerRef = useRef(null);
 
   const stopCamera = useCallback(() => {
-    if (stream) {
-      stream.getTracks().forEach(t => t.stop());
-      setStream(null);
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => {
+        try { t.stop(); } catch {}
+      });
+      streamRef.current = null;
     }
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    setIsStreamReady(false);
     setTorchOn(false);
-  }, [stream]);
+    setHasTorch(false);
+  }, []);
 
-  const startCamera = useCallback(async () => {
+  const startCamera = useCallback(async (targetDeviceId = null) => {
+    stopCamera();
+    setCameraError('');
+    setIsCameraLoading(true);
+
     try {
-      stopCamera();
-      setCameraError('');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('UNSUPPORTED_BROWSER');
+      }
 
-      // Enumerate available video input devices
-      if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+      const primaryConstraints = {
+        video: targetDeviceId
+          ? { deviceId: { exact: targetDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+          : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      };
+
+      let mediaStream;
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia(primaryConstraints);
+      } catch (firstErr) {
+        // Fallback to minimal constraints if ideal resolution or exact deviceId fails on mobile
+        if (firstErr.name === 'NotAllowedError' || firstErr.name === 'PermissionDeniedError') {
+          throw firstErr;
+        }
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: targetDeviceId ? { deviceId: targetDeviceId } : { facingMode: 'environment' },
+          audio: false
+        }).catch(() => navigator.mediaDevices.getUserMedia({ video: true, audio: false }));
+      }
+
+      streamRef.current = mediaStream;
+
+      // Enumerate available video input devices AFTER permission is granted
+      if (navigator.mediaDevices.enumerateDevices) {
         const allDevices = await navigator.mediaDevices.enumerateDevices();
         const videoInputs = allDevices.filter(d => d.kind === 'videoinput');
         setDevices(videoInputs);
       }
 
-      const constraints = {
-        video: currentDeviceId
-          ? { deviceId: { exact: currentDeviceId } }
-          : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false
-      };
-
-      const mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-      setStream(mediaStream);
-
       if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-        await videoRef.current.play().catch(() => {});
+        const videoEl = videoRef.current;
+        videoEl.srcObject = mediaStream;
+        // Wait for video metadata & start playback cleanly
+        await new Promise((resolve) => {
+          const onReady = () => {
+            videoEl.removeEventListener('loadedmetadata', onReady);
+            resolve();
+          };
+          if (videoEl.readyState >= 1) {
+            resolve();
+          } else {
+            videoEl.addEventListener('loadedmetadata', onReady, { once: true });
+            setTimeout(resolve, 1500);
+          }
+        });
+        await videoEl.play().catch(() => {});
       }
+
+      setIsStreamReady(true);
 
       // Check for torch capability
       const track = mediaStream.getVideoTracks()[0];
       if (track && track.getCapabilities) {
-        const caps = track.getCapabilities();
-        if (caps.torch) {
-          setHasTorch(true);
-        }
+        try {
+          const caps = track.getCapabilities();
+          if (caps && caps.torch) {
+            setHasTorch(true);
+          }
+        } catch {}
       }
     } catch (err) {
       console.warn("Camera init warning:", err);
-      setCameraError(err.name === 'NotAllowedError' 
-        ? 'เบราว์เซอร์ยังไม่ได้รับอนุญาตให้เข้าถึงกล้อง กรุณากด "อนุญาต (Allow)" การใช้กล้อง'
-        : 'ไม่สามารถเปิดกล้องได้ กรุณาตรวจสอบการเชื่อมต่อ หรือใช้วิธีอัปโหลดรูปภาพแทน'
-      );
+      stopCamera();
+      if (err.message === 'UNSUPPORTED_BROWSER') {
+        setCameraError('เบราว์เซอร์นี้ไม่รองรับการเปิดกล้องสด (หรือไม่ได้เปิดผ่าน HTTPS) กรุณาใช้ปุ่มถ่ายรูป/เลือกรูปด้านล่างแทน');
+      } else if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        setCameraError('เบราว์เซอร์ยังไม่ได้รับอนุญาตให้เข้าถึงกล้อง กรุณากด "อนุญาต (Allow)" ในการตั้งค่าเบราว์เซอร์ หรือใช้ปุ่มถ่ายภาพด้านล่างแทน');
+      } else {
+        setCameraError('ไม่สามารถเปิดกล้องสดได้ กรุณาลองกดเปิดกล้องใหม่ หรือใช้ปุ่มถ่ายรูป/เลือกรูปด้านล่างแทน');
+      }
+    } finally {
+      setIsCameraLoading(false);
     }
-  }, [currentDeviceId, stopCamera]);
+  }, [stopCamera]);
 
-  // Initialize camera stream
+  // Initialize camera stream only when modal opens or user switches camera
   useEffect(() => {
     if (!isOpen) {
       stopCamera();
@@ -89,8 +137,9 @@ const SmartCameraModal = ({
 
     setRecognizedText('');
     setMatches([]);
+    setProcessStatus('');
     setCameraError('');
-    startCamera();
+    startCamera(currentDeviceId);
 
     return () => {
       stopCamera();
@@ -108,8 +157,8 @@ const SmartCameraModal = ({
   }, []);
 
   const toggleTorch = async () => {
-    if (!stream) return;
-    const track = stream.getVideoTracks()[0];
+    if (!streamRef.current) return;
+    const track = streamRef.current.getVideoTracks()[0];
     if (track && hasTorch) {
       try {
         const nextState = !torchOn;
@@ -125,7 +174,8 @@ const SmartCameraModal = ({
 
   const switchCamera = () => {
     if (devices.length > 1) {
-      const currentIndex = devices.findIndex(d => d.deviceId === currentDeviceId);
+      const currentTrackDeviceId = streamRef.current?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || currentDeviceId;
+      const currentIndex = devices.findIndex(d => d.deviceId === currentTrackDeviceId);
       const nextIndex = (currentIndex + 1) % devices.length;
       setCurrentDeviceId(devices[nextIndex].deviceId);
     }
@@ -350,6 +400,7 @@ const SmartCameraModal = ({
             {/* Live Video */}
             <video
               ref={videoRef}
+              autoPlay
               playsInline
               muted
               style={{
@@ -360,23 +411,52 @@ const SmartCameraModal = ({
               }}
             />
 
+            {/* Loading indicator while camera is starting */}
+            {isCameraLoading && !cameraError && (
+              <div style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'rgba(0, 0, 0, 0.72)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.6rem',
+                color: '#38bdf8',
+                zIndex: 5
+              }}>
+                <Loader2 size={28} className="spin" />
+                <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>กำลังเปิดกล้อง...</span>
+              </div>
+            )}
+
             {/* Error Message if camera failed */}
             {cameraError && (
               <div style={{
-                padding: '1.5rem',
+                padding: '1.25rem',
                 textAlign: 'center',
                 color: '#f87171',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                gap: '0.5rem'
+                gap: '0.6rem'
               }}>
                 <AlertCircle size={32} />
-                <p style={{ fontSize: '0.85rem', margin: 0 }}>{cameraError}</p>
-                <label className="btn btn-primary" style={{ marginTop: '0.5rem', cursor: 'pointer', fontSize: '0.8rem' }}>
-                  <Upload size={15} style={{ marginRight: '0.3rem' }} /> เลือกรูปจากแกลเลอรี่แทน
-                  <input type="file" accept="image/*" onChange={handleFileUpload} style={{ display: 'none' }} />
-                </label>
+                <p style={{ fontSize: '0.83rem', margin: 0, lineHeight: 1.4 }}>{cameraError}</p>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center', marginTop: '0.25rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => startCamera(currentDeviceId)}
+                    style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                  >
+                    <RefreshCw size={14} /> ลองเปิดกล้องใหม่
+                  </button>
+                  <label className="btn btn-primary" style={{ cursor: 'pointer', fontSize: '0.8rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <Camera size={14} /> ถ่ายด้วยกล้องมือถือ
+                    <input type="file" accept="image/*" capture="environment" onChange={handleFileUpload} style={{ display: 'none' }} />
+                  </label>
+                </div>
               </div>
             )}
 
@@ -466,14 +546,14 @@ const SmartCameraModal = ({
           </div>
 
           {/* Action Buttons */}
-          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn btn-primary"
               onClick={handleCapture}
-              disabled={isProcessing || !stream}
+              disabled={isProcessing || !isStreamReady}
               style={{
-                padding: '0.65rem 1.5rem',
+                padding: '0.65rem 1.35rem',
                 fontSize: '0.9rem',
                 fontWeight: 700,
                 display: 'flex',
@@ -482,7 +562,9 @@ const SmartCameraModal = ({
                 background: 'linear-gradient(135deg, #10b981, #059669)',
                 border: 'none',
                 borderRadius: '8px',
-                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)'
+                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
+                opacity: (isProcessing || !isStreamReady) ? 0.6 : 1,
+                cursor: (isProcessing || !isStreamReady) ? 'not-allowed' : 'pointer'
               }}
             >
               {isProcessing ? (
@@ -499,15 +581,31 @@ const SmartCameraModal = ({
             <label
               className="btn btn-secondary"
               style={{
-                padding: '0.65rem 1.25rem',
-                fontSize: '0.85rem',
+                padding: '0.6rem 1rem',
+                fontSize: '0.82rem',
                 display: 'flex',
                 alignItems: 'center',
-                gap: '0.4rem',
+                gap: '0.35rem',
+                cursor: 'pointer'
+              }}
+              title="เปิดแอปกล้องของมือถือถ่ายภาพโดยตรง (ใช้ได้ทุกรุ่นแม้กล้องสดไม่ขึ้น)"
+            >
+              <Camera size={15} /> ถ่ายผ่านกล้องเครื่อง
+              <input type="file" accept="image/*" capture="environment" onChange={handleFileUpload} style={{ display: 'none' }} />
+            </label>
+
+            <label
+              className="btn btn-secondary"
+              style={{
+                padding: '0.6rem 1rem',
+                fontSize: '0.82rem',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.35rem',
                 cursor: 'pointer'
               }}
             >
-              <Upload size={16} /> เลือกภาพจากเครื่อง
+              <Upload size={15} /> เลือกภาพจากเครื่อง
               <input type="file" accept="image/*" onChange={handleFileUpload} style={{ display: 'none' }} />
             </label>
           </div>
