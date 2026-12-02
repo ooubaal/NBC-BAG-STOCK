@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Loader2, Search, ChevronUp, History, Settings, Save, Trash2, AlertTriangle, FileSpreadsheet, Camera, Cloud, RefreshCw } from 'lucide-react';
+import { Loader2, Search, ChevronUp, History, Settings, Save, Trash2, AlertTriangle, FileSpreadsheet, Camera, Cloud, RefreshCw, X } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import Pagination from './Pagination';
 import SmartCameraModal from './SmartCameraModal';
@@ -493,27 +493,50 @@ const Inventory = ({
         <p className="page-subtitle">จัดการและติดตามสถานะพัสดุในคลัง</p>
       </div>
 
-      <div className="glass card" style={{ marginBottom: '1.5rem', display: 'flex', gap: '1rem', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flex: 1 }}>
-          <Search size={20} color="var(--text-muted)" />
-          <input 
-            type="text" 
-            placeholder="ค้นหาตามชื่อสินค้า หรือ Lot no..." 
-            style={{ border: 'none', background: 'transparent', padding: '0.5rem', width: '100%' }}
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
+      <div className="glass card inventory-toolbar" style={{ marginBottom: '1.5rem', display: 'flex', flexWrap: 'wrap', gap: '0.85rem 1rem', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div className="inventory-search-group" style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flex: '1 1 320px', minWidth: '240px' }}>
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            flex: 1,
+            minWidth: 0,
+            background: 'rgba(255, 255, 255, 0.04)',
+            border: '1px solid var(--glass-border)',
+            borderRadius: '8px',
+            padding: '0.2rem 0.65rem'
+          }}>
+            <Search size={18} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+            <input 
+              type="text" 
+              placeholder="ค้นหาตามชื่อสินค้า หรือ Lot no..." 
+              style={{ border: 'none', background: 'transparent', padding: '0.45rem 0.15rem', width: '100%', minWidth: 0, outline: 'none', fontSize: '0.9rem' }}
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                title="ล้างคำค้นหา"
+                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.15rem', display: 'flex', alignItems: 'center', flexShrink: 0 }}
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
           <button
             type="button"
             className="btn btn-secondary"
             onClick={() => setIsCameraOpen(true)}
             style={{
-              padding: '0.35rem 0.75rem',
+              padding: '0.45rem 0.75rem',
               fontSize: '0.75rem',
               display: 'flex',
               alignItems: 'center',
               gap: '0.35rem',
               whiteSpace: 'nowrap',
+              flexShrink: 0,
               background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.15), rgba(99, 102, 241, 0.15))',
               border: '1px solid rgba(14, 165, 233, 0.35)',
               color: 'var(--accent-color, #0ea5e9)',
@@ -526,7 +549,7 @@ const Inventory = ({
             <Camera size={15} /> สแกนพัสดุ (AI)
           </button>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="inventory-actions-group" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
           {refreshCloudData && (
             <button
               type="button"

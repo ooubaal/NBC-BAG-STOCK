@@ -362,6 +362,34 @@
     padding: 0.45rem 0.6rem !important;
     justify-content: center;
   }
+
+  /* Inventory toolbar responsive layout */
+  .inventory-toolbar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 0.75rem !important;
+    padding: 0.85rem !important;
+  }
+
+  .inventory-search-group {
+    width: 100% !important;
+    flex: none !important;
+    min-width: 0 !important;
+  }
+
+  .inventory-actions-group {
+    width: 100% !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+  }
+
+  .inventory-actions-group > button {
+    flex: 1 1 calc(50% - 0.25rem);
+    justify-content: center !important;
+    white-space: nowrap !important;
+    padding: 0.5rem 0.65rem !important;
+  }
 }
 
 
