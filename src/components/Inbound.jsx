@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, Trash2, Save, Printer, Copy, Search, Upload, Download, RotateCcw, AlertCircle, Calendar, CheckCircle2, Package, Edit2, X } from 'lucide-react';
 import ExcelJS from 'exceljs';
@@ -641,59 +641,130 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
     }, 400);
   };
 
+  const parseInhouseLot = (lotStr) => {
+    if (!lotStr) return null;
+    const match = lotStr.trim().match(/^([A-Za-z0-9\s-]+)\s+(\d+)\/(\d{2})(\d{2})$/);
+    if (match) {
+      return {
+        prefix: match[1].trim(),
+        seq: parseInt(match[2], 10),
+        month: parseInt(match[3], 10),
+        year: parseInt(match[4], 10)
+      };
+    }
+    return null;
+  };
+
+  const latestInhouseLotByItem = useMemo(() => {
+    const grouped = new Map();
+    (inventory || []).forEach(item => {
+      if (item && item.itemName && item.inhouseLot && item.inhouseLot.trim() !== '') {
+        let arr = grouped.get(item.itemName);
+        if (!arr) {
+          arr = [];
+          grouped.set(item.itemName, arr);
+        }
+        arr.push(item);
+      }
+    });
+    const result = new Map();
+    grouped.forEach((matches, itemName) => {
+      matches.sort((a, b) => {
+        const parsedA = parseInhouseLot(a.inhouseLot);
+        const parsedB = parseInhouseLot(b.inhouseLot);
+        if (!parsedA && !parsedB) {
+          const dateA = a.createdAt ? new Date(a.createdAt).getTime() : (Number(a.id) || 0);
+          const dateB = b.createdAt ? new Date(b.createdAt).getTime() : (Number(b.id) || 0);
+          return dateB - dateA;
+        }
+        if (!parsedA) return 1;
+        if (!parsedB) return -1;
+        if (parsedA.year !== parsedB.year) return parsedB.year - parsedA.year;
+        if (parsedA.month !== parsedB.month) return parsedB.month - parsedA.month;
+        return parsedB.seq - parsedA.seq;
+      });
+      result.set(itemName, matches[0].inhouseLot);
+    });
+    return result;
+  }, [inventory]);
+
   const getLatestInhouseLot = (itemName) => {
     if (!itemName) return '-';
-    const matches = (inventory || []).filter(item => 
-      item &&
-      item.itemName === itemName && 
-      item.inhouseLot && 
-      item.inhouseLot.trim() !== ''
-    );
-    if (matches.length === 0) return '-';
-
-    const parseInhouseLot = (lotStr) => {
-      if (!lotStr) return null;
-      // Format example: "SDVP 52/0569" or "SDVP 31/0569"
-      const match = lotStr.trim().match(/^([A-Za-z0-9\s-]+)\s+(\d+)\/(\d{2})(\d{2})$/);
-      if (match) {
-        return {
-          prefix: match[1].trim(),
-          seq: parseInt(match[2], 10),
-          month: parseInt(match[3], 10),
-          year: parseInt(match[4], 10)
-        };
-      }
-      return null;
-    };
-
-    matches.sort((a, b) => {
-      const parsedA = parseInhouseLot(a.inhouseLot);
-      const parsedB = parseInhouseLot(b.inhouseLot);
-
-      if (!parsedA && !parsedB) {
-        const dateA = a.createdAt ? new Date(a.createdAt).getTime() : (a.id || 0);
-        const dateB = b.createdAt ? new Date(b.createdAt).getTime() : (b.id || 0);
-        return dateB - dateA;
-      }
-      if (!parsedA) return 1;
-      if (!parsedB) return -1;
-
-      // 1. Compare year (last 2 digits) descending
-      if (parsedA.year !== parsedB.year) {
-        return parsedB.year - parsedA.year;
-      }
-
-      // 2. Compare month (first 2 digits of suffix) descending
-      if (parsedA.month !== parsedB.month) {
-        return parsedB.month - parsedA.month;
-      }
-
-      // 3. Compare seq (number before /) descending
-      return parsedB.seq - parsedA.seq;
-    });
-
-    return matches[0].inhouseLot;
+    return latestInhouseLotByItem.get(itemName) || '-';
   };
+
+  const itemOptions = useMemo(
+    () => (items || []).map(item => ({ value: item.name, label: item.name })),
+    [items]
+  );
+
+  const agreementsById = useMemo(() => {
+    const map = new Map();
+    (agreements || []).forEach(ag => {
+      if (ag && ag.id !== undefined) map.set(String(ag.id), ag);
+    });
+    return map;
+  }, [agreements]);
+
+  const activeAgreementsByItem = useMemo(() => {
+    const map = new Map();
+    (agreements || []).forEach(ag => {
+      if (!ag || ag.status === 'Completed') return;
+      if (ag.itemsList && ag.itemsList.length > 0) {
+        const seen = new Set();
+        ag.itemsList.forEach(subItem => {
+          if (subItem?.itemName && !seen.has(subItem.itemName)) {
+            seen.add(subItem.itemName);
+            let arr = map.get(subItem.itemName);
+            if (!arr) {
+              arr = [];
+              map.set(subItem.itemName, arr);
+            }
+            arr.push(ag);
+          }
+        });
+      } else if (ag.itemName) {
+        let arr = map.get(ag.itemName);
+        if (!arr) {
+          arr = [];
+          map.set(ag.itemName, arr);
+        }
+        arr.push(ag);
+      }
+    });
+    return map;
+  }, [agreements]);
+
+  const allAgreementsByItem = useMemo(() => {
+    const map = new Map();
+    (agreements || []).forEach(ag => {
+      if (!ag) return;
+      if (ag.itemsList && ag.itemsList.length > 0) {
+        const seen = new Set();
+        ag.itemsList.forEach(subItem => {
+          if (subItem?.itemName && !seen.has(subItem.itemName)) {
+            seen.add(subItem.itemName);
+            let arr = map.get(subItem.itemName);
+            if (!arr) {
+              arr = [];
+              map.set(subItem.itemName, arr);
+            }
+            arr.push(ag);
+          }
+        });
+      } else if (ag.itemName) {
+        let arr = map.get(ag.itemName);
+        if (!arr) {
+          arr = [];
+          map.set(ag.itemName, arr);
+        }
+        arr.push(ag);
+      }
+    });
+    return map;
+  }, [agreements]);
+
+  const selectedHistoryIdSet = useMemo(() => new Set(selectedHistoryIds), [selectedHistoryIds]);
 
   const [entries, setEntries] = useState(() => [{
     id: Date.now(),
@@ -711,7 +782,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
   }]);
 
   const addEntry = () => {
-    setEntries([...entries, {
+    setEntries(prev => [...prev, {
       id: Date.now() + Math.random(),
       date: new Date().toISOString().split('T')[0],
       itemName: (items && items.length > 0) ? items[0].name : '',
@@ -728,38 +799,50 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
   };
 
   const addCopiedEntry = () => {
-    if (entries.length === 0) {
-      addEntry();
-      return;
-    }
-    const lastEntry = entries[entries.length - 1];
-    setEntries([...entries, {
-      id: Date.now() + Math.random(),
-      date: lastEntry.date,
-      itemName: lastEntry.itemName,
-      unit: lastEntry.unit,
-      agreementId: lastEntry.agreementId || '',
-      supplierLot: '',
-      inhouseLot: '',
-      qcStatus: lastEntry.qcStatus || 'Quarantine',
-      packSize: lastEntry.packSize || '',
-      quantity: '',
-      location: lastEntry.location || '',
-      remarks: lastEntry.remarks || '',
-    }]);
+    setEntries(prev => {
+      if (prev.length === 0) {
+        return [{
+          id: Date.now() + Math.random(),
+          date: new Date().toISOString().split('T')[0],
+          itemName: (items && items.length > 0) ? items[0].name : '',
+          unit: (items && items.length > 0) ? items[0].unit : 'ชิ้น',
+          supplierLot: '',
+          inhouseLot: '',
+          qcStatus: 'Quarantine',
+          packSize: '',
+          quantity: '',
+          location: '',
+          remarks: '',
+          agreementId: ''
+        }];
+      }
+      const lastEntry = prev[prev.length - 1];
+      return [...prev, {
+        id: Date.now() + Math.random(),
+        date: lastEntry.date,
+        itemName: lastEntry.itemName,
+        unit: lastEntry.unit,
+        agreementId: lastEntry.agreementId || '',
+        supplierLot: '',
+        inhouseLot: '',
+        qcStatus: lastEntry.qcStatus || 'Quarantine',
+        packSize: lastEntry.packSize || '',
+        quantity: '',
+        location: lastEntry.location || '',
+        remarks: lastEntry.remarks || '',
+      }];
+    });
   };
 
   const removeEntry = (id) => {
-    if (entries.length > 1) {
-      setEntries(entries.filter(e => e.id !== id));
-    }
+    setEntries(prev => (prev.length > 1 ? prev.filter(e => e.id !== id) : prev));
   };
 
   const updateEntry = (id, field, value) => {
-    setEntries(entries.map(e => {
+    setEntries(prev => prev.map(e => {
       if (e.id === id) {
         if (field === 'itemName') {
-          const selectedItem = items.find(i => i.name === value);
+          const selectedItem = (items || []).find(i => i.name === value);
           return { ...e, itemName: value, unit: selectedItem ? selectedItem.unit : 'ชิ้น' };
         }
         return { ...e, [field]: value };
@@ -996,6 +1079,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       console.error("Failed to generate Excel template:", error);
       alert("ไม่สามารถสร้างไฟล์ Excel เทมเพลตได้: " + error.message);
@@ -1025,6 +1109,10 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
 
         const newEntries = [];
         const missingItems = new Set();
+        const itemsByLowerName = new Map();
+        (items || []).forEach(item => {
+          if (item && item.name) itemsByLowerName.set(item.name.toLowerCase(), item);
+        });
         
         const formatLocalDate = (dateObj) => {
           if (!dateObj || !(dateObj instanceof Date) || isNaN(dateObj.getTime())) return '';
@@ -1112,7 +1200,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
             normalizedQcStatus = 'Reject';
           }
 
-          const matchedItem = items.find(item => item.name.toLowerCase() === itemName.toLowerCase());
+          const matchedItem = itemsByLowerName.get(itemName.toLowerCase());
           if (!matchedItem && itemName) {
             missingItems.add(itemName);
           }
@@ -1143,16 +1231,14 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
           alert(`⚠️ คำเตือน: พบรายชื่อสินค้าในไฟล์ที่ไม่มีอยู่จริงใน "ทะเบียนพัสดุ":\n[ ${missingList} ]\n\nระบบยังอนุญาตให้นำเข้าลงตารางชั่วคราวได้ แต่แนะนำให้ไปเพิ่มสินค้าดังกล่าวในหน้าทะเบียนพัสดุก่อนกด "บันทึกทั้งหมด" เพื่อให้ระบบเก็บประวัติพัสดุได้ถูกต้องสะกดตรงกัน`);
         }
 
-        const isFirstEntryEmpty = entries.length === 1 && 
-                                  !entries[0].supplierLot && 
-                                  !entries[0].quantity && 
-                                  entries[0].itemName === ((items && items.length > 0) ? items[0].name : '');
-
-        if (isFirstEntryEmpty) {
-          setEntries(newEntries);
-        } else {
-          setEntries([...entries, ...newEntries]);
-        }
+        const defaultFirstItemName = (items && items.length > 0) ? items[0].name : '';
+        setEntries(prev => {
+          const isFirstEntryEmpty = prev.length === 1 && 
+                                    !prev[0].supplierLot && 
+                                    !prev[0].quantity && 
+                                    prev[0].itemName === defaultFirstItemName;
+          return isFirstEntryEmpty ? newEntries : [...prev, ...newEntries];
+        });
 
         alert(`🎉 นำเข้าข้อมูลสำเร็จ ${newEntries.length} รายการ!\nข้อมูลจะแสดงอยู่ในตารางทำรายการรับเข้า (Draft) ด้านล่าง คุณสามารถตรวจสอบ แก้ไข หรือกด "บันทึกทั้งหมด" เพื่อยืนยันลงคลัง`);
       } catch (err) {
@@ -1617,9 +1703,38 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState(50);
 
-  useEffect(() => {
+  const updateHistorySearch = useCallback((val) => {
+    setHistorySearch(val);
     setHistoryPage(1);
-  }, [historySearch, historyStartDate, historyEndDate, historyFilterItem, historyFilterQC, historyFilterLocation, historyFilterContract, historySortType]);
+  }, []);
+  const updateHistoryStartDate = useCallback((val) => {
+    setHistoryStartDate(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryEndDate = useCallback((val) => {
+    setHistoryEndDate(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistorySortType = useCallback((val) => {
+    setHistorySortType(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryFilterItem = useCallback((val) => {
+    setHistoryFilterItem(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryFilterQC = useCallback((val) => {
+    setHistoryFilterQC(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryFilterLocation = useCallback((val) => {
+    setHistoryFilterLocation(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryFilterContract = useCallback((val) => {
+    setHistoryFilterContract(val);
+    setHistoryPage(1);
+  }, []);
 
   const filteredHistory = useMemo(() => {
     if (!Array.isArray(inventory)) return [];
@@ -1651,10 +1766,16 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
     result.sort((a, b) => {
       if (!a || !b) return 0;
       if (historySortType === 'date-asc') {
-        return (a.date || '').localeCompare(b.date || '') || a.id - b.id;
+        const cmpDate = (a.date || '').localeCompare(b.date || '');
+        if (cmpDate !== 0) return cmpDate;
+        const numA = Number(a.id), numB = Number(b.id);
+        return (!isNaN(numA) && !isNaN(numB)) ? numA - numB : String(a.id || '').localeCompare(String(b.id || ''));
       }
       if (historySortType === 'date-desc') {
-        return (b.date || '').localeCompare(a.date || '') || b.id - a.id;
+        const cmpDate = (b.date || '').localeCompare(a.date || '');
+        if (cmpDate !== 0) return cmpDate;
+        const numA = Number(a.id), numB = Number(b.id);
+        return (!isNaN(numA) && !isNaN(numB)) ? numB - numA : String(b.id || '').localeCompare(String(a.id || ''));
       }
       if (historySortType === 'name-asc') {
         return (a.itemName || '').localeCompare(b.itemName || '', 'th');
@@ -1713,19 +1834,14 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
   };
 
   const effectiveHistoryPageSize = historyPageSize === 'all' ? filteredHistory.length : Number(historyPageSize);
+  const totalHistoryPages = historyPageSize === 'all' || effectiveHistoryPageSize <= 0 ? 1 : Math.max(1, Math.ceil(filteredHistory.length / effectiveHistoryPageSize));
+  const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
+
   const paginatedHistory = useMemo(() => {
     if (historyPageSize === 'all') return filteredHistory;
-    const start = (historyPage - 1) * effectiveHistoryPageSize;
+    const start = (safeHistoryPage - 1) * effectiveHistoryPageSize;
     return filteredHistory.slice(start, start + effectiveHistoryPageSize);
-  }, [filteredHistory, historyPage, effectiveHistoryPageSize, historyPageSize]);
-
-  const toggleSelectAllHistory = () => {
-    if (selectedHistoryIds.length === filteredHistory.length) {
-      setSelectedHistoryIds([]);
-    } else {
-      setSelectedHistoryIds(filteredHistory.map(x => x.id));
-    }
-  };
+  }, [filteredHistory, safeHistoryPage, effectiveHistoryPageSize, historyPageSize]);
 
   const handleUpdateAgreement = (id, newAgreementId) => {
     const nowIso = new Date().toISOString();
@@ -2513,7 +2629,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                     </span>`}
                   </td>
                   <td class="col-location" style="font-weight: 600;">${escapeHTML(item.location) || '-'}</td>
-                  <td class="col-qty" style="font-weight: 700; text-align: right;">${item.quantity.toLocaleString()}</td>
+                  <td class="col-qty" style="font-weight: 700; text-align: right;">${Number(item.quantity || 0).toLocaleString()}</td>
                   <td class="col-unit">${escapeHTML(item.unit) || 'ชิ้น'}</td>
                 </tr>
               `).join('')}
@@ -2828,7 +2944,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <SearchableSelect 
                         value={entry.itemName} 
                         onChange={(val) => updateEntry(entry.id, 'itemName', val)}
-                        options={items.map(item => ({ value: item.name, label: item.name }))}
+                        options={itemOptions}
                         placeholder="เลือกสินค้า..."
                       />
                     </td>
@@ -2838,20 +2954,13 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                         onChange={(val) => updateEntry(entry.id, 'agreementId', val)}
                         options={[
                           { value: '', label: '-- ไม่ระบุ --' },
-                          ...agreements
-                            .filter(ag => {
-                              const hasItem = (ag.itemsList && ag.itemsList.length > 0)
-                                ? ag.itemsList.some(subItem => subItem.itemName === entry.itemName)
-                                : ag.itemName === entry.itemName;
-                              return hasItem && ag.status !== 'Completed';
-                            })
-                            .map(ag => ({ value: ag.id, label: ag.id }))
+                          ...(activeAgreementsByItem.get(entry.itemName) || []).map(ag => ({ value: ag.id, label: ag.id }))
                         ]}
                         placeholder="เลือกสัญญา..."
                       />
                       {(() => {
                         if (!entry.agreementId) return null;
-                        const selAg = agreements.find(ag => ag.id === entry.agreementId);
+                        const selAg = agreementsById.get(String(entry.agreementId));
                         if (!selAg || !selAg.tentativeSchedule || selAg.tentativeSchedule.length === 0) return null;
                         const itemRounds = selAg.tentativeSchedule.filter(ts => !entry.itemName || ts.itemName === entry.itemName);
                         if (itemRounds.length === 0) return null;
@@ -3439,7 +3548,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
               {selectedHistoryIds.length > 0 && (
                 <button 
                   className="btn btn-secondary" 
-                  onClick={() => printHistoricalPDF(inventory.filter(item => selectedHistoryIds.includes(item.id)))}
+                  onClick={() => printHistoricalPDF(inventory.filter(item => selectedHistoryIdSet.has(item.id)))}
                   style={{ background: 'rgba(234, 88, 12, 0.1)', color: '#ea580c', border: '1px solid rgba(234, 88, 12, 0.2)' }}
                 >
                   <Printer size={18} /> พิมพ์ใบพัสดุที่เลือก ({selectedHistoryIds.length})
@@ -3455,7 +3564,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                 type="text" 
                 placeholder="ค้นหาประวัติตามชื่อสินค้า, Lot no., หรือที่เก็บ..." 
                 value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
+                onChange={(e) => updateHistorySearch(e.target.value)}
                 style={{ border: 'none', background: 'transparent', padding: '0.5rem', width: '100%' }}
               />
             </div>
@@ -3465,7 +3574,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
               <input 
                 type="date" 
                 value={historyStartDate}
-                onChange={(e) => setHistoryStartDate(e.target.value)}
+                onChange={(e) => updateHistoryStartDate(e.target.value)}
                 style={{ 
                   padding: '0.3rem 0.5rem', 
                   fontSize: '0.78rem', 
@@ -3480,7 +3589,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
               <input 
                 type="date" 
                 value={historyEndDate}
-                onChange={(e) => setHistoryEndDate(e.target.value)}
+                onChange={(e) => updateHistoryEndDate(e.target.value)}
                 style={{ 
                   padding: '0.3rem 0.5rem', 
                   fontSize: '0.78rem', 
@@ -3506,6 +3615,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                   setHistoryFilterLocation('All');
                   setHistoryFilterContract('All');
                   setHistorySortType('date-desc');
+                  setHistoryPage(1);
                 }}
               >
                 ล้างตัวกรองทั้งหมด
@@ -3520,12 +3630,13 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                   <th style={{ padding: '1rem', width: '50px', verticalAlign: 'middle' }}>
                     <input 
                       type="checkbox" 
-                      checked={paginatedHistory.length > 0 && paginatedHistory.every(x => selectedHistoryIds.includes(x.id))}
+                      checked={paginatedHistory.length > 0 && paginatedHistory.every(x => selectedHistoryIdSet.has(x.id))}
                       onChange={() => {
                         const pageIds = paginatedHistory.map(x => x.id);
-                        const allSelected = pageIds.length > 0 && pageIds.every(id => selectedHistoryIds.includes(id));
+                        const allSelected = pageIds.length > 0 && pageIds.every(id => selectedHistoryIdSet.has(id));
                         if (allSelected) {
-                          setSelectedHistoryIds(prev => prev.filter(id => !pageIds.includes(id)));
+                          const pageIdSet = new Set(pageIds);
+                          setSelectedHistoryIds(prev => prev.filter(id => !pageIdSet.has(id)));
                         } else {
                           setSelectedHistoryIds(prev => Array.from(new Set([...prev, ...pageIds])));
                         }
@@ -3538,7 +3649,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>วันที่รับ</span>
                       <select 
                         value={historySortType.startsWith('date-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
                       >
                         <option value="date-desc">ล่าสุด 🔽</option>
@@ -3551,7 +3662,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>รายการสินค้า</span>
                       <select 
                         value={historySortType.startsWith('name-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', marginBottom: '0.1rem' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -3560,7 +3671,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       </select>
                       <select 
                         value={historyFilterItem} 
-                        onChange={(e) => setHistoryFilterItem(e.target.value)}
+                        onChange={(e) => updateHistoryFilterItem(e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', width: '100%', minWidth: '130px' }}
                       >
                         <option value="All">ทั้งหมด</option>
@@ -3573,7 +3684,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>สัญญาจัดซื้อ</span>
                       <select 
                         value={historySortType.startsWith('contract-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', marginBottom: '0.1rem' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -3582,12 +3693,12 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       </select>
                       <select 
                         value={historyFilterContract} 
-                        onChange={(e) => setHistoryFilterContract(e.target.value)}
+                        onChange={(e) => updateHistoryFilterContract(e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', width: '100%' }}
                       >
                         <option value="All">ทั้งหมด</option>
                         {uniqueHistoryContracts.map(id => {
-                          const ag = (agreements || []).find(a => a && String(a.id) === String(id));
+                          const ag = agreementsById.get(String(id));
                           return <option key={id} value={id}>สัญญา #{id} {ag ? `(${ag.vendorName})` : ''}</option>;
                         })}
                       </select>
@@ -3598,7 +3709,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>Supplier / QC Lot</span>
                       <select 
                         value={historySortType.startsWith('supplierLot-') || historySortType.startsWith('inhouseLot-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -3614,7 +3725,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>สถานะ QC</span>
                       <select 
                         value={historyFilterQC} 
-                        onChange={(e) => setHistoryFilterQC(e.target.value)}
+                        onChange={(e) => updateHistoryFilterQC(e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', width: '100%' }}
                       >
                         <option value="All">ทั้งหมด</option>
@@ -3629,7 +3740,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>ที่เก็บ</span>
                       <select 
                         value={historySortType.startsWith('location-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', marginBottom: '0.1rem' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -3638,7 +3749,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       </select>
                       <select 
                         value={historyFilterLocation} 
-                        onChange={(e) => setHistoryFilterLocation(e.target.value)}
+                        onChange={(e) => updateHistoryFilterLocation(e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', width: '100%' }}
                       >
                         <option value="All">ทั้งหมด</option>
@@ -3651,7 +3762,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>จำนวนรับเข้า</span>
                       <select 
                         value={historySortType.startsWith('qty-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -3676,7 +3787,7 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <td style={{ padding: '1rem' }}>
                         <input 
                           type="checkbox" 
-                          checked={selectedHistoryIds.includes(item.id)}
+                          checked={selectedHistoryIdSet.has(item.id)}
                           onChange={() => toggleSelectHistory(item.id)}
                           style={{ cursor: 'pointer', width: '18px', height: '18px' }}
                         />
@@ -3685,12 +3796,9 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
                       <td style={{ padding: '1rem', fontWeight: 600 }}>{item.itemName}</td>
                       <td style={{ padding: '1rem' }}>
                         {(() => {
-                          const contractOptions = agreements ? agreements.filter(ag => {
-                            const hasItem = (ag.itemsList && ag.itemsList.length > 0)
-                              ? ag.itemsList.some(subItem => subItem.itemName === item.itemName)
-                              : ag.itemName === item.itemName;
-                            return hasItem && (ag.status !== 'Completed' || ag.id === item.agreementId);
-                          }) : [];
+                          const contractOptions = (allAgreementsByItem.get(item.itemName) || []).filter(
+                            ag => ag.status !== 'Completed' || ag.id === item.agreementId
+                          );
                           return (
                             <select
                               value={item.agreementId || ''}
@@ -3803,11 +3911,14 @@ const Inbound = ({ setInventory, items, inventory = [], agreements = [] }) => {
               </tbody>
             </table>
             <Pagination
-              currentPage={historyPage}
+              currentPage={safeHistoryPage}
               totalItems={filteredHistory.length}
               pageSize={historyPageSize}
               onPageChange={setHistoryPage}
-              onPageSizeChange={setHistoryPageSize}
+              onPageSizeChange={(newSize) => {
+                setHistoryPageSize(newSize);
+                setHistoryPage(1);
+              }}
               itemName="รายการรับเข้า"
             />
           </div>

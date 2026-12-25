@@ -11,7 +11,6 @@ const Settings = ({
   onBackup, 
   onRestore, 
   onReset,
-  currentUser,
   isAdmin 
 }) => {
   const [rawConfigInput, setRawConfigInput] = useState('');
@@ -314,7 +313,8 @@ const Settings = ({
                   type="file" 
                   accept=".json"
                   onChange={(e) => {
-                    const file = e.target.files[0];
+                    const inputEl = e.target;
+                    const file = inputEl.files && inputEl.files[0];
                     if (!file) return;
                     
                     const reader = new FileReader();
@@ -322,11 +322,12 @@ const Settings = ({
                       try {
                         const parsed = JSON.parse(event.target.result);
                         onRestore(parsed);
-                        // Reset input value so same file can be uploaded again
-                        e.target.value = '';
                       } catch (err) {
                         console.error(err);
                         alert("ไฟล์สำรองข้อมูลไม่ถูกต้อง กรุณาอัปโหลดไฟล์ .json ที่ถูกต้อง");
+                      } finally {
+                        // Reset input value so same file can be uploaded again
+                        inputEl.value = '';
                       }
                     };
                     reader.readAsText(file);

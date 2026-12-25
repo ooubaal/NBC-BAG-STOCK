@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Package, ShieldCheck, AlertCircle, Loader2, Database, KeyRound } from 'lucide-react';
+import { useState } from 'react';
+import { Package, ShieldCheck, AlertCircle, Loader2, Database } from 'lucide-react';
 import { loginWithGoogle } from '../firebase';
 
 const LoginModal = ({ isOpen, onLoginSuccess, onOpenSettings, isFirebaseConfigured }) => {

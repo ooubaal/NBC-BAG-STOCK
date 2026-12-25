@@ -48,7 +48,9 @@ export const uint8ArrayToBase64 = (bytes) => {
  * Fast conversion from Data URL to Uint8Array
  */
 export const dataUrlToUint8Array = (dataUrl) => {
-  const base64 = dataUrl.split(',')[1];
+  if (!dataUrl || typeof dataUrl !== 'string') return new Uint8Array(0);
+  const commaIdx = dataUrl.indexOf(',');
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -221,47 +223,55 @@ export const compressPdfFile = async (file, onProgress) => {
   const pageDataUrls = [];
   const compressedJpegList = [];
 
-  for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-    if (onProgress) {
-      onProgress({ current: pageNum, total: numPages, name: file.name });
+  try {
+    for (let pageNum = 1; pageNum <= numPages; pageNum++) {
+      if (onProgress) {
+        onProgress({ current: pageNum, total: numPages, name: file.name });
+      }
+
+      const page = await pdfDoc.getPage(pageNum);
+      try {
+        const unscaledViewport = page.getViewport({ scale: 1.0 });
+
+        // Clamp maximum dimension so large technical drawings / high-res scans don't consume excess memory
+        let actualScale = targetScale;
+        const maxDim = Math.max(unscaledViewport.width, unscaledViewport.height);
+        if (maxDim * actualScale > 1400) {
+          actualScale = 1400 / maxDim;
+        } else if (maxDim * actualScale < 800) {
+          actualScale = Math.min(800 / maxDim, 2.0);
+        }
+
+        const viewport = page.getViewport({ scale: actualScale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d');
+
+        // Clean white background
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await page.render({
+          canvasContext: ctx,
+          viewport: viewport
+        }).promise;
+
+        const pageDataUrl = canvas.toDataURL('image/jpeg', targetQuality);
+        pageDataUrls.push(pageDataUrl);
+
+        const pageBytes = dataUrlToUint8Array(pageDataUrl);
+        compressedJpegList.push({
+          bytes: pageBytes,
+          width: canvas.width,
+          height: canvas.height
+        });
+      } finally {
+        page.cleanup();
+      }
     }
-
-    const page = await pdfDoc.getPage(pageNum);
-    const unscaledViewport = page.getViewport({ scale: 1.0 });
-
-    // Clamp maximum dimension so large technical drawings / high-res scans don't consume excess memory
-    let actualScale = targetScale;
-    const maxDim = Math.max(unscaledViewport.width, unscaledViewport.height);
-    if (maxDim * actualScale > 1400) {
-      actualScale = 1400 / maxDim;
-    } else if (maxDim * actualScale < 800) {
-      actualScale = Math.min(800 / maxDim, 2.0);
-    }
-
-    const viewport = page.getViewport({ scale: actualScale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(viewport.width);
-    canvas.height = Math.round(viewport.height);
-    const ctx = canvas.getContext('2d');
-
-    // Clean white background
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    await page.render({
-      canvasContext: ctx,
-      viewport: viewport
-    }).promise;
-
-    const pageDataUrl = canvas.toDataURL('image/jpeg', targetQuality);
-    pageDataUrls.push(pageDataUrl);
-
-    const pageBytes = dataUrlToUint8Array(pageDataUrl);
-    compressedJpegList.push({
-      bytes: pageBytes,
-      width: canvas.width,
-      height: canvas.height
-    });
+  } finally {
+    await pdfDoc.destroy().catch(() => {});
   }
 
   // Construct standard compressed PDF from processed pages

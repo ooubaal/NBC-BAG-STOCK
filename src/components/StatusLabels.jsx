@@ -193,7 +193,7 @@ const StatusLabels = ({ inventory = [] }) => {
 
   // Extract unique item names that exist in inventory
   const itemOptions = useMemo(() => {
-    const names = Array.from(new Set(inventory.map(item => item.itemName)));
+    const names = Array.from(new Set(inventory.map(item => item.itemName).filter(Boolean)));
     return names.map(name => ({ value: name, label: name }));
   }, [inventory]);
 
@@ -233,11 +233,13 @@ const StatusLabels = ({ inventory = [] }) => {
 
   // Label UI formatting helpers
   const formatThaiDate = (dateStr) => {
-    if (!dateStr) return '';
+    if (!dateStr || typeof dateStr !== 'string') return '';
     const parts = dateStr.split('-');
     if (parts.length !== 3) return dateStr;
     const [yyyy, mm, dd] = parts;
-    const thaiYear = parseInt(yyyy, 10) + 543;
+    const parsedYear = parseInt(yyyy, 10);
+    if (Number.isNaN(parsedYear)) return dateStr;
+    const thaiYear = parsedYear + 543;
     return `${dd}/${mm}/${thaiYear}`;
   };
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
 import { 
   LayoutDashboard, 
   Package, 
@@ -30,24 +30,27 @@ import {
 } from 'lucide-react';
 import './App.css';
 
-// Import Components
-import Inventory from './components/Inventory';
-import Inbound from './components/Inbound';
-import Analytics from './components/Analytics';
-import NCP from './components/NCP';
-import ProductRegistry from './components/ProductRegistry';
-import Withdrawal from './components/Withdrawal';
-import SettingsTab from './components/Settings';
-import Agreements from './components/Agreements';
-import StatusLabels from './components/StatusLabels';
+// Eagerly loaded lightweight shell components
 import LoginModal from './components/LoginModal';
 import UserProfileBar from './components/UserProfileBar';
-import UserManagement from './components/UserManagement';
+
+// Lazy-loaded heavy tab components for faster initial bundle load
+const Inventory = lazy(() => import('./components/Inventory'));
+const Inbound = lazy(() => import('./components/Inbound'));
+const Analytics = lazy(() => import('./components/Analytics'));
+const NCP = lazy(() => import('./components/NCP'));
+const ProductRegistry = lazy(() => import('./components/ProductRegistry'));
+const Withdrawal = lazy(() => import('./components/Withdrawal'));
+const SettingsTab = lazy(() => import('./components/Settings'));
+const Agreements = lazy(() => import('./components/Agreements'));
+const StatusLabels = lazy(() => import('./components/StatusLabels'));
+const UserManagement = lazy(() => import('./components/UserManagement'));
+
 import { initFirebase, subscribeAuthState, logoutFirebase } from './firebase';
 import { doc, setDoc, getDoc, collection, onSnapshot, deleteDoc, getDocs, getDocsFromServer, writeBatch } from 'firebase/firestore';
 import { idbGet, idbSet, idbDel } from './utils/idb';
 import { sanitizeForFirestore } from './utils/sanitize';
-import { formatSyncTime, formatSyncDateTime } from './utils/dateUtils';
+import { formatDateToDDMMYYYY, formatSyncTime } from './utils/dateUtils';
 
 const INITIAL_ITEMS = [];
 
@@ -65,14 +68,21 @@ const QUICK_SHORTCUTS = [
 
 const NUM_BUCKETS = 20;
 
-const formatDateToDDMMYYYY = (dateStr) => {
-  if (!dateStr) return '';
-  const cleanDate = dateStr.split('T')[0];
-  const parts = cleanDate.split('-');
-  if (parts.length !== 3) return dateStr;
-  const [yyyy, mm, dd] = parts;
-  return `${dd}/${mm}/${yyyy}`;
-};
+const TabLoadingFallback = () => (
+  <div style={{
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: '320px',
+    gap: '0.85rem',
+    color: 'var(--text-secondary)',
+    fontSize: '0.9rem'
+  }}>
+    <Loader2 size={28} style={{ animation: 'spin 1s linear infinite', color: 'var(--accent-secondary)' }} />
+    <span>กำลังโหลดหน้าจอ...</span>
+  </div>
+);
 
 
 
@@ -172,38 +182,49 @@ function App() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   
   const [items, setItems] = useState(() => {
-    const saved = localStorage.getItem('wms_items');
-    let parsedItems = saved ? JSON.parse(saved) : INITIAL_ITEMS;
-    // Migration: If items is a list of strings, convert to list of objects
-    if (parsedItems.length > 0 && typeof parsedItems[0] === 'string') {
-      const defaultUnits = {
-        "Raw Material A": "kg",
-        "Raw Material B": "kg",
-        "Packaging X": "ชิ้น",
-        "Label Z": "ชิ้น",
-        "Component Y": "กล่อง"
-      };
-      parsedItems = parsedItems.map(item => ({
-        name: item,
-        unit: defaultUnits[item] || "ชิ้น"
-      }));
+    try {
+      const saved = localStorage.getItem('wms_items');
+      let parsedItems = saved ? JSON.parse(saved) : INITIAL_ITEMS;
+      if (!Array.isArray(parsedItems)) return INITIAL_ITEMS;
+      // Migration: If items is a list of strings, convert to list of objects
+      if (parsedItems.length > 0 && typeof parsedItems[0] === 'string') {
+        const defaultUnits = {
+          "Raw Material A": "kg",
+          "Raw Material B": "kg",
+          "Packaging X": "ชิ้น",
+          "Label Z": "ชิ้น",
+          "Component Y": "กล่อง"
+        };
+        parsedItems = parsedItems.map(item => ({
+          name: item,
+          unit: defaultUnits[item] || "ชิ้น"
+        }));
+      }
+      return parsedItems.filter(item => item && item.name && item.name.trim());
+    } catch (e) {
+      console.error('Failed to parse wms_items:', e);
+      return INITIAL_ITEMS;
     }
-    return parsedItems.filter(item => item && item.name && item.name.trim());
   });
 
   const [inventory, setInventory] = useState(() => {
-    const saved = localStorage.getItem('wms_inventory');
-    let parsedInventory = saved ? JSON.parse(saved) : [];
-    
-    // Migration: ensure every item in inventory has a unit field
-    parsedInventory = parsedInventory.map(item => {
-      if (item && !item.unit) {
-        const registered = items.find(i => i && i.name === item.itemName);
-        item.unit = registered ? registered.unit : 'ชิ้น';
-      }
-      return item;
-    });
-    return parsedInventory.filter(item => item && item.id);
+    try {
+      const saved = localStorage.getItem('wms_inventory');
+      let parsedInventory = saved ? JSON.parse(saved) : [];
+      if (!Array.isArray(parsedInventory)) return [];
+      // Migration: ensure every item in inventory has a unit field
+      parsedInventory = parsedInventory.map(item => {
+        if (item && !item.unit) {
+          const registered = items.find(i => i && i.name === item.itemName);
+          item.unit = registered ? registered.unit : 'ชิ้น';
+        }
+        return item;
+      });
+      return parsedInventory.filter(item => item && item.id);
+    } catch (e) {
+      console.error('Failed to parse wms_inventory:', e);
+      return [];
+    }
   });
 
   const [agreements, setAgreements] = useState(() => {
@@ -248,20 +269,28 @@ function App() {
 
   // Subscribe to Firebase Auth state
   useEffect(() => {
+    let active = true;
     let unsubscribe = () => {};
     if (firebaseConfig) {
       unsubscribe = subscribeAuthState((user) => {
+        if (!active) return;
         setCurrentUser(user);
         setIsAccessDenied(false);
         setAuthInitialized(true);
       });
     } else {
-      setCurrentUser(null);
-      setCurrentUserProfile(null);
-      setIsAccessDenied(false);
-      setAuthInitialized(true);
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setCurrentUser(null);
+        setCurrentUserProfile(null);
+        setIsAccessDenied(false);
+        setAuthInitialized(true);
+      });
     }
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [firebaseConfig, db]);
 
   // Determine if current user is an Admin
@@ -275,12 +304,9 @@ function App() {
 
     // 2. Check local admin email list / bootstrap fallback
     const email = currentUser.email.toLowerCase();
-    const savedAdmins = localStorage.getItem('wms_admin_emails');
-    if (!savedAdmins) {
-      localStorage.setItem('wms_admin_emails', JSON.stringify([email]));
-      return true;
-    }
     try {
+      const savedAdmins = localStorage.getItem('wms_admin_emails');
+      if (!savedAdmins) return true;
       const list = JSON.parse(savedAdmins);
       if (Array.isArray(list) && list.map(e => String(e).toLowerCase()).includes(email)) {
         return true;
@@ -291,11 +317,26 @@ function App() {
     }
   }, [currentUser, currentUserProfile]);
 
+  // Bootstrap local admin email list outside of render/useMemo
+  useEffect(() => {
+    if (!currentUser || !currentUser.email) return;
+    try {
+      if (!localStorage.getItem('wms_admin_emails')) {
+        localStorage.setItem('wms_admin_emails', JSON.stringify([currentUser.email.toLowerCase()]));
+      }
+    } catch { /* ignore storage quota */ }
+  }, [currentUser]);
+
   // Sync / Auto-register User in 'users' collection & listen to real-time status/role
   useEffect(() => {
+    let active = true;
     if (!db || !currentUser || !currentUser.email) {
-      setCurrentUserProfile(null);
-      return;
+      Promise.resolve().then(() => {
+        if (active) setCurrentUserProfile(null);
+      });
+      return () => {
+        active = false;
+      };
     }
 
     const email = currentUser.email.toLowerCase();
@@ -377,8 +418,47 @@ function App() {
 
   // Global sync state tracking for loading indicator & duplicate prevention
   const [syncCount, setSyncCount] = useState(0);
-  const [syncState, setSyncState] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
+  const [syncFeedback, setSyncFeedback] = useState('idle'); // 'idle' | 'synced' | 'error'
+  const syncFeedbackTimerRef = useRef(null);
   const isSyncing = syncCount > 0;
+  const syncState = isSyncing ? 'syncing' : syncFeedback;
+
+  const finishSync = useCallback((failed = false) => {
+    if (syncFeedbackTimerRef.current) {
+      clearTimeout(syncFeedbackTimerRef.current);
+      syncFeedbackTimerRef.current = null;
+    }
+    if (failed) {
+      setSyncFeedback('error');
+    } else {
+      setSyncFeedback('synced');
+      syncFeedbackTimerRef.current = setTimeout(() => {
+        setSyncFeedback('idle');
+        syncFeedbackTimerRef.current = null;
+      }, 2000);
+    }
+    setSyncCount(c => Math.max(0, c - 1));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (syncFeedbackTimerRef.current) {
+        clearTimeout(syncFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Flags to prevent circular sync loops when data arrives from remote Firestore
+  const isRemoteItemsUpdateRef = useRef(false);
+  const isRemoteInventoryUpdateRef = useRef(false);
+  const isRemoteAgreementsUpdateRef = useRef(false);
+  const isRemoteClaimsUpdateRef = useRef(false);
+  // Refs for tracking previous state values for safe async syncing
+  const prevItemsRef = useRef(items);
+  const prevInventoryRef = useRef(inventory);
+  const prevAgreementsRef = useRef(agreements);
+  const prevClaimsRef = useRef(claims);
+  const shortcutScrollRef = useRef(null);
 
   // Cloud cache & real-time connection freshness tracking
   const [isDataFromCache, setIsDataFromCache] = useState(true);
@@ -393,6 +473,29 @@ function App() {
   const [isOnline, setIsOnline] = useState(() => typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [syncToast, setSyncToast] = useState({ show: false, message: '', type: 'info' });
+  const syncToastTimerRef = useRef(null);
+
+  const showToast = useCallback((message, type = 'info', duration = 3000) => {
+    if (syncToastTimerRef.current) {
+      clearTimeout(syncToastTimerRef.current);
+      syncToastTimerRef.current = null;
+    }
+    setSyncToast({ show: true, message, type });
+    if (duration > 0) {
+      syncToastTimerRef.current = setTimeout(() => {
+        setSyncToast({ show: false, message: '', type: 'info' });
+        syncToastTimerRef.current = null;
+      }, duration);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (syncToastTimerRef.current) {
+        clearTimeout(syncToastTimerRef.current);
+      }
+    };
+  }, []);
 
   const lastSyncRef = useRef(lastCloudSync);
   const isDataFromCacheRef = useRef(isDataFromCache);
@@ -413,34 +516,28 @@ function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (syncCount > 0) {
-      setSyncState('syncing');
-    } else if (syncState === 'syncing') {
-      setSyncState('synced');
-      const timer = setTimeout(() => {
-        setSyncState('idle');
-      }, 2000);
-      return () => clearTimeout(timer);
-    }
-  }, [syncCount]);
-
   // Force fetch latest records directly from Firestore server (bypassing local cache)
-  const refreshCloudData = async (silent = false) => {
+  const refreshCloudData = useCallback(async (silent = false) => {
     if (!db) {
       if (!silent) {
-        setSyncToast({ show: true, message: 'ยังไม่ได้เชื่อมต่อฐานข้อมูลคลาวด์', type: 'warning' });
-        setTimeout(() => setSyncToast({ show: false, message: '', type: 'info' }), 3000);
+        showToast('ยังไม่ได้เชื่อมต่อฐานข้อมูลคลาวด์', 'warning', 3000);
       }
       return;
     }
     setIsRefreshing(true);
     if (!silent) {
-      setSyncToast({ show: true, message: 'กำลังเชื่อมต่อและดึงข้อมูลล่าสุดจากเซิร์ฟเวอร์คลาวด์...', type: 'info' });
+      showToast('กำลังเชื่อมต่อและดึงข้อมูลล่าสุดจากเซิร์ฟเวอร์คลาวด์...', 'info', 0);
     }
     try {
+      // Fetch all collections in parallel from server (data is persisted to IndexedDB by state effects)
+      const [invSnap, agSnap, itemsSnap, claimsSnap] = await Promise.all([
+        getDocsFromServer(collection(db, 'inventory')),
+        getDocsFromServer(collection(db, 'agreements')),
+        getDocsFromServer(collection(db, 'items')),
+        getDocsFromServer(collection(db, 'claims'))
+      ]);
+
       // 1. Inventory
-      const invSnap = await getDocsFromServer(collection(db, 'inventory'));
       const invList = [];
       invSnap.forEach(docSnap => {
         const data = docSnap.data();
@@ -450,11 +547,9 @@ function App() {
         invList.sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
         isRemoteInventoryUpdateRef.current = true;
         setInventory(invList);
-        try { localStorage.setItem('wms_inventory', JSON.stringify(invList)); } catch {}
       }
 
       // 2. Agreements
-      const agSnap = await getDocsFromServer(collection(db, 'agreements'));
       const agList = [];
       agSnap.forEach(docSnap => {
         const data = docSnap.data();
@@ -463,11 +558,9 @@ function App() {
       if (agList.length > 0) {
         isRemoteAgreementsUpdateRef.current = true;
         setAgreements(agList);
-        try { localStorage.setItem('wms_agreements', JSON.stringify(agList)); } catch {}
       }
 
       // 3. Items
-      const itemsSnap = await getDocsFromServer(collection(db, 'items'));
       const itemsList = [];
       itemsSnap.forEach(docSnap => {
         const data = docSnap.data();
@@ -476,11 +569,9 @@ function App() {
       if (itemsList.length > 0) {
         isRemoteItemsUpdateRef.current = true;
         setItems(itemsList);
-        try { localStorage.setItem('wms_items', JSON.stringify(itemsList)); } catch {}
       }
 
       // 4. Claims
-      const claimsSnap = await getDocsFromServer(collection(db, 'claims'));
       const claimsList = [];
       claimsSnap.forEach(docSnap => {
         const data = docSnap.data();
@@ -489,34 +580,23 @@ function App() {
       if (claimsList.length > 0) {
         isRemoteClaimsUpdateRef.current = true;
         setClaims(claimsList);
-        try { localStorage.setItem('wms_claims', JSON.stringify(claimsList)); } catch {}
       }
 
       const now = new Date();
       setIsDataFromCache(false);
       setLastCloudSync(now);
-      try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch {}
+      try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch { /* ignore storage quota */ }
 
-      setSyncToast({ 
-        show: true, 
-        message: `✅ ดึงข้อมูลล่าสุดจากคลาวด์เรียบร้อยแล้ว (${invList.length} Lot พัสดุ)`, 
-        type: 'success' 
-      });
-      setTimeout(() => setSyncToast({ show: false, message: '', type: 'info' }), 3000);
+      showToast(`✅ ดึงข้อมูลล่าสุดจากคลาวด์เรียบร้อยแล้ว (${invList.length} Lot พัสดุ)`, 'success', 3000);
     } catch (err) {
       console.error("Error refreshing cloud data:", err);
       if (!silent) {
-        setSyncToast({ 
-          show: true, 
-          message: '⚠️ ไม่สามารถดึงข้อมูลสดจากคลาวด์ได้ กรุณาตรวจสอบอินเทอร์เน็ต', 
-          type: 'error' 
-        });
-        setTimeout(() => setSyncToast({ show: false, message: '', type: 'info' }), 4000);
+        showToast('⚠️ ไม่สามารถดึงข้อมูลสดจากคลาวด์ได้ กรุณาตรวจสอบอินเทอร์เน็ต', 'error', 4000);
       }
     } finally {
       setIsRefreshing(false);
     }
-  };
+  }, [db, showToast]);
 
   // Auto refresh when returning from background/unlocking mobile screen
   useEffect(() => {
@@ -535,19 +615,7 @@ function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleVisibilityChange);
     };
-  }, [db, firebaseConfig]);
-
-  // Flags to prevent circular sync loops when data arrives from remote Firestore
-  const isRemoteItemsUpdateRef = useRef(false);
-  const isRemoteInventoryUpdateRef = useRef(false);
-  const isRemoteAgreementsUpdateRef = useRef(false);
-  const isRemoteClaimsUpdateRef = useRef(false);
-  // Refs for tracking previous state values for safe async syncing
-  const prevItemsRef = useRef(items);
-  const prevInventoryRef = useRef(inventory);
-  const prevAgreementsRef = useRef(agreements);
-  const prevClaimsRef = useRef(claims);
-  const shortcutScrollRef = useRef(null);
+  }, [db, firebaseConfig, refreshCloudData]);
 
   useEffect(() => {
     if (shortcutScrollRef.current) {
@@ -591,7 +659,7 @@ function App() {
       if (!snapshot.metadata.fromCache) {
         const now = new Date();
         setLastCloudSync(now);
-        try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch {}
+        try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch { /* ignore storage quota */ }
       }
       const list = [];
       snapshot.forEach(docSnap => {
@@ -634,7 +702,7 @@ function App() {
       if (!fromCache) {
         const now = new Date();
         setLastCloudSync(now);
-        try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch {}
+        try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch { /* ignore storage quota */ }
       }
 
       const list = [];
@@ -747,7 +815,7 @@ function App() {
       if (!snapshot.metadata.fromCache) {
         const now = new Date();
         setLastCloudSync(now);
-        try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch {}
+        try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch { /* ignore storage quota */ }
       }
       const list = [];
       snapshot.forEach(docSnap => {
@@ -788,7 +856,7 @@ function App() {
       if (!snapshot.metadata.fromCache) {
         const now = new Date();
         setLastCloudSync(now);
-        try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch {}
+        try { localStorage.setItem('wms_last_cloud_sync', now.toISOString()); } catch { /* ignore storage quota */ }
       }
       const list = [];
       snapshot.forEach(docSnap => {
@@ -950,10 +1018,18 @@ function App() {
     const prev = prevItemsRef.current || [];
     const next = items || [];
 
+    const prevMap = new Map();
+    prev.forEach(p => {
+      if (p && p.name && p.name.trim()) prevMap.set(p.name, p);
+    });
+    const nextNames = new Set();
+
     const changedItems = [];
     next.forEach(item => {
       if (item && item.name && item.name.trim()) {
-        const prevItem = prev.find(p => p && p.name === item.name);
+        nextNames.add(item.name);
+        const prevItem = prevMap.get(item.name);
+        if (prevItem === item) return;
         let hasChanged = !prevItem;
         if (prevItem) {
           try {
@@ -970,11 +1046,8 @@ function App() {
 
     const deletedItems = [];
     prev.forEach(prevItem => {
-      if (prevItem && prevItem.name && prevItem.name.trim()) {
-        const stillExists = next.some(n => n && n.name === prevItem.name);
-        if (!stillExists) {
-          deletedItems.push(prevItem);
-        }
+      if (prevItem && prevItem.name && prevItem.name.trim() && !nextNames.has(prevItem.name)) {
+        deletedItems.push(prevItem);
       }
     });
 
@@ -983,6 +1056,7 @@ function App() {
     if (changedItems.length === 0 && deletedItems.length === 0) return;
 
     const syncItemsBatch = async () => {
+      let failed = false;
       setSyncCount(c => c + 1);
       try {
         const allOps = [
@@ -1010,15 +1084,15 @@ function App() {
           updatedAt: new Date().toISOString()
         }).catch(() => {});
       } catch (err) {
+        failed = true;
         console.error("Error batch syncing items to Firestore:", err);
-        setSyncState('error');
       } finally {
-        setSyncCount(c => Math.max(0, c - 1));
+        finishSync(failed);
       }
     };
 
     syncItemsBatch();
-  }, [items, db]);
+  }, [items, db, finishSync]);
 
   // 5b. Inventory synchronizer
   useEffect(() => {
@@ -1032,10 +1106,19 @@ function App() {
     const prev = prevInventoryRef.current || [];
     const next = inventory || [];
 
+    const prevMap = new Map();
+    prev.forEach(p => {
+      if (p && p.id) prevMap.set(String(p.id), p);
+    });
+    const nextIds = new Set();
+
     const changedLots = [];
     next.forEach(item => {
       if (item && item.id) {
-        const prevItem = prev.find(p => p && String(p.id) === String(item.id));
+        const idStr = String(item.id);
+        nextIds.add(idStr);
+        const prevItem = prevMap.get(idStr);
+        if (prevItem === item) return;
         let hasChanged = !prevItem;
         if (prevItem) {
           try {
@@ -1052,11 +1135,8 @@ function App() {
 
     const deletedLots = [];
     prev.forEach(prevItem => {
-      if (prevItem && prevItem.id) {
-        const stillExists = next.some(n => n && String(n.id) === String(prevItem.id));
-        if (!stillExists) {
-          deletedLots.push(prevItem);
-        }
+      if (prevItem && prevItem.id && !nextIds.has(String(prevItem.id))) {
+        deletedLots.push(prevItem);
       }
     });
 
@@ -1065,6 +1145,7 @@ function App() {
     if (changedLots.length === 0 && deletedLots.length === 0) return;
 
     const syncInventoryBatch = async () => {
+      let failed = false;
       setSyncCount(c => c + 1);
       try {
         const allOps = [
@@ -1088,15 +1169,15 @@ function App() {
 
 // Background bucket sync removed to eliminate quota burning
       } catch (err) {
+        failed = true;
         console.error("Error batch syncing inventory to Firestore:", err);
-        setSyncState('error');
       } finally {
-        setSyncCount(c => Math.max(0, c - 1));
+        finishSync(failed);
       }
     };
 
     syncInventoryBatch();
-  }, [inventory, db]);
+  }, [inventory, db, finishSync]);
 
   // 5c. Agreements synchronizer
   useEffect(() => {
@@ -1110,10 +1191,19 @@ function App() {
     const prev = prevAgreementsRef.current || [];
     const next = agreements || [];
 
+    const prevMap = new Map();
+    prev.forEach(p => {
+      if (p && p.id) prevMap.set(String(p.id), p);
+    });
+    const nextIds = new Set();
+
     const changedAgreements = [];
     next.forEach(agreement => {
       if (agreement && agreement.id) {
-        const prevAgreement = prev.find(p => p && p.id === agreement.id);
+        const idStr = String(agreement.id);
+        nextIds.add(idStr);
+        const prevAgreement = prevMap.get(idStr);
+        if (prevAgreement === agreement) return;
         let hasChanged = !prevAgreement;
         if (prevAgreement) {
           try {
@@ -1130,11 +1220,8 @@ function App() {
 
     const deletedAgreements = [];
     prev.forEach(prevAgreement => {
-      if (prevAgreement && prevAgreement.id) {
-        const stillExists = next.some(n => n && n.id === prevAgreement.id);
-        if (!stillExists) {
-          deletedAgreements.push(prevAgreement);
-        }
+      if (prevAgreement && prevAgreement.id && !nextIds.has(String(prevAgreement.id))) {
+        deletedAgreements.push(prevAgreement);
       }
     });
 
@@ -1143,6 +1230,7 @@ function App() {
     if (changedAgreements.length === 0 && deletedAgreements.length === 0) return;
 
     const syncAgreementsBatch = async () => {
+      let failed = false;
       setSyncCount(c => c + 1);
       try {
         const allOps = [
@@ -1164,17 +1252,17 @@ function App() {
           await batch.commit();
         }
       } catch (err) {
+        failed = true;
         console.error("Error syncing agreements:", err);
-        setSyncState('error');
         if (err.code === 'resource-exhausted' || err.message?.includes('too large') || err.message?.includes('exceeds')) {
           alert("⚠️ ไม่สามารถบันทึกไฟล์แนบลงคลาวด์ได้ เนื่องจากขนาดเอกสารรวมกันใหญ่เกินข้อจำกัด (1 MB) ของ Firestore\nแต่อุปกรณ์เครื่องนี้ยังจดจำข้อมูลของคุณไว้ชั่วคราวได้");
         }
       } finally {
-        setSyncCount(c => Math.max(0, c - 1));
+        finishSync(failed);
       }
     };
     syncAgreementsBatch();
-  }, [agreements, db]);
+  }, [agreements, db, finishSync]);
 
   // 5d. Claims synchronizer
   useEffect(() => {
@@ -1188,10 +1276,19 @@ function App() {
     const prev = prevClaimsRef.current || [];
     const next = claims || [];
 
+    const prevMap = new Map();
+    prev.forEach(p => {
+      if (p && p.id) prevMap.set(String(p.id), p);
+    });
+    const nextIds = new Set();
+
     const changedClaims = [];
     next.forEach(claim => {
       if (claim && claim.id) {
-        const prevClaim = prev.find(p => p && p.id === claim.id);
+        const idStr = String(claim.id);
+        nextIds.add(idStr);
+        const prevClaim = prevMap.get(idStr);
+        if (prevClaim === claim) return;
         let hasChanged = !prevClaim;
         if (prevClaim) {
           try {
@@ -1208,11 +1305,8 @@ function App() {
 
     const deletedClaims = [];
     prev.forEach(prevClaim => {
-      if (prevClaim && prevClaim.id) {
-        const stillExists = next.some(n => n && n.id === prevClaim.id);
-        if (!stillExists) {
-          deletedClaims.push(prevClaim);
-        }
+      if (prevClaim && prevClaim.id && !nextIds.has(String(prevClaim.id))) {
+        deletedClaims.push(prevClaim);
       }
     });
 
@@ -1221,6 +1315,7 @@ function App() {
     if (changedClaims.length === 0 && deletedClaims.length === 0) return;
 
     const syncClaimsBatch = async () => {
+      let failed = false;
       setSyncCount(c => c + 1);
       try {
         const allOps = [
@@ -1242,14 +1337,14 @@ function App() {
           await batch.commit();
         }
       } catch (err) {
+        failed = true;
         console.error("Error syncing claims:", err);
-        setSyncState('error');
       } finally {
-        setSyncCount(c => Math.max(0, c - 1));
+        finishSync(failed);
       }
     };
     syncClaimsBatch();
-  }, [claims, db]);
+  }, [claims, db, finishSync]);
 
   // Pure React state interceptors without side effects (guarantees zero crashes)
   const updateItems = (newItemsOrFunc) => {
@@ -2041,7 +2136,11 @@ function App() {
       </aside>
 
       <main className="main-content">
-        <ErrorBoundary>{renderContent()}</ErrorBoundary>
+        <ErrorBoundary>
+          <Suspense fallback={<TabLoadingFallback />}>
+            {renderContent()}
+          </Suspense>
+        </ErrorBoundary>
       </main>
     </div>
   );
@@ -2110,17 +2209,24 @@ const Dashboard = ({ inventory, items, claims, agreements = [], setActiveTab }) 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
+    // Pre-index accepted deliveries by agreementId once (avoids O(n*m) scan)
+    const deliveredByAgreement = new Map();
+    inventory.forEach(lot => {
+      if (lot && lot.agreementId && !lot.isCancelled && lot.acceptanceStatus === 'Accepted') {
+        let map = deliveredByAgreement.get(lot.agreementId);
+        if (!map) {
+          map = {};
+          deliveredByAgreement.set(lot.agreementId, map);
+        }
+        const item = lot.itemName || 'default';
+        map[item] = (map[item] || 0) + Number(lot.quantity || 0);
+      }
+    });
+
     agreements.forEach(ag => {
       if (ag.status === 'Completed') return;
       const schedules = ag.tentativeSchedule || [];
-      
-      // Calculate fulfilled quantities per item for this agreement
-      const deliveries = inventory.filter(lot => lot.agreementId === ag.id && !lot.isCancelled && lot.acceptanceStatus === 'Accepted');
-      const deliveredMap = {};
-      deliveries.forEach(lot => {
-        const item = lot.itemName || 'default';
-        deliveredMap[item] = (deliveredMap[item] || 0) + Number(lot.quantity || 0);
-      });
+      const deliveredMap = deliveredByAgreement.get(ag.id) || {};
 
       // Sort and accumulate tentative rounds
       const sortedRounds = [...schedules].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
@@ -2186,8 +2292,20 @@ const Dashboard = ({ inventory, items, claims, agreements = [], setActiveTab }) 
 
     if (!items || items.length === 0) return { outOfStockList, lowStockList };
 
+    // Group active lots by itemName once (avoids O(n*m) scan)
+    const lotsByItemName = new Map();
+    activeLots.forEach(l => {
+      if (!l || !l.itemName) return;
+      let group = lotsByItemName.get(l.itemName);
+      if (!group) {
+        group = [];
+        lotsByItemName.set(l.itemName, group);
+      }
+      group.push(l);
+    });
+
     items.forEach(item => {
-      const itemLots = activeLots.filter(l => l.itemName === item.name);
+      const itemLots = lotsByItemName.get(item.name) || [];
       const totalQty = itemLots.reduce((sum, l) => sum + Number(l.remainingQty || 0), 0);
       const withdrawals = itemLots.flatMap(l => (l.withdrawals || []).filter(w => !w.isCancelled));
       const totalWithdrawn = withdrawals.reduce((sum, w) => sum + Number(w.amount || 0), 0);

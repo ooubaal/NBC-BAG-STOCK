@@ -56,7 +56,7 @@ function extractLabeledKeywords(text) {
   const lines = text.split(/\r?\n/);
   const extracted = [];
   for (const line of lines) {
-    const m = line.match(/(?:item|product|description|material|lot\s*no\.?|batch)\s*[:：\-]?\s*(.+)/i);
+    const m = line.match(/(?:item|product|description|material|lot\s*no\.?|batch)\s*[:：-]?\s*(.+)/i);
     if (m && m[1]) {
       extracted.push(m[1].trim());
     }
@@ -108,10 +108,12 @@ export function matchScannedText(rawScannedText, inventory = [], registeredItems
 
   // Build candidate pool from inventory lots and registered items
   const candidatesMap = new Map();
+  const inventoryItemNames = new Set();
 
   // 1. Process inventory lots
   (inventory || []).forEach(lot => {
     if (!lot || !lot.itemName) return;
+    inventoryItemNames.add(lot.itemName);
     const key = `${lot.itemName}_${lot.supplierLot || ''}_${lot.inhouseLot || ''}`;
     if (!candidatesMap.has(key)) {
       candidatesMap.set(key, {
@@ -133,8 +135,7 @@ export function matchScannedText(rawScannedText, inventory = [], registeredItems
   // 2. Add registered items if not already covered by inventory
   (registeredItems || []).forEach(item => {
     if (!item || !item.name) return;
-    const existsInInv = (inventory || []).some(lot => lot && lot.itemName === item.name);
-    if (!existsInInv) {
+    if (!inventoryItemNames.has(item.name)) {
       const key = `${item.name}__`;
       if (!candidatesMap.has(key)) {
         candidatesMap.set(key, {

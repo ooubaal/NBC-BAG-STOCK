@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { MinusCircle, Search, Calendar, Package, AlertCircle, MapPin, Printer, ChevronDown, Zap, RotateCcw, X, CheckCircle2 } from 'lucide-react';
 import Pagination from './Pagination';
@@ -205,6 +205,23 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
     return map;
   }, [cart]);
 
+  const inventoryById = useMemo(() => {
+    const map = new Map();
+    (inventory || []).forEach(item => {
+      if (item) map.set(item.id, item);
+    });
+    return map;
+  }, [inventory]);
+
+  const selectedLotIdSet = useMemo(() => new Set(selectedLotIds), [selectedLotIds]);
+  const selectedHistoryIdSet = useMemo(() => new Set(selectedHistoryIds), [selectedHistoryIds]);
+
+  const filteredItemOptions = useMemo(() => {
+    if (!items) return [];
+    const q = searchQuery.toLowerCase();
+    return items.filter(item => item && (item.name || '').toLowerCase().includes(q));
+  }, [items, searchQuery]);
+
   // Gather all historical withdrawals from inventory lots
   const historicalWithdrawals = useMemo(() => {
     const list = [];
@@ -232,20 +249,25 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
       }
     });
     // Sort by date descending, then ID descending
-    return list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+    return list.sort((a, b) => {
+      const cmpDate = (b.date || '').localeCompare(a.date || '');
+      if (cmpDate !== 0) return cmpDate;
+      const numA = Number(a.id), numB = Number(b.id);
+      return (!isNaN(numA) && !isNaN(numB)) ? numB - numA : String(b.id || '').localeCompare(String(a.id || ''));
+    });
   }, [inventory]);
 
   // Filter available lots that have remaining stock and match selected item
   const availableLots = useMemo(() => {
+    const search = lotSearchQuery.toLowerCase();
     return (inventory || []).filter(i => {
       if (!i) return false;
       const pendingAmt = lotPendingAmounts[i.id] || 0;
       const displayRemaining = i.remainingQty - pendingAmt;
       const matchItem = i.itemName === selectedItem && displayRemaining > 0;
       if (!matchItem) return false;
-      if (!lotSearchQuery) return true;
-      const search = lotSearchQuery.toLowerCase();
-      return i.supplierLot.toLowerCase().includes(search) || 
+      if (!search) return true;
+      return (i.supplierLot || '').toLowerCase().includes(search) || 
              (i.inhouseLot && i.inhouseLot.toLowerCase().includes(search)) ||
              (i.agreementId && i.agreementId.toLowerCase().includes(search)) ||
              (i.location && i.location.toLowerCase().includes(search));
@@ -297,9 +319,38 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState(50);
 
-  useEffect(() => {
+  const updateHistorySearch = useCallback((val) => {
+    setHistorySearch(val);
     setHistoryPage(1);
-  }, [historySearch, historyStartDate, historyEndDate, historyFilterItem, historyFilterLocation, historyFilterReason, historyFilterAgreement, historySortType]);
+  }, []);
+  const updateHistoryStartDate = useCallback((val) => {
+    setHistoryStartDate(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryEndDate = useCallback((val) => {
+    setHistoryEndDate(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryFilterItem = useCallback((val) => {
+    setHistoryFilterItem(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryFilterLocation = useCallback((val) => {
+    setHistoryFilterLocation(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryFilterReason = useCallback((val) => {
+    setHistoryFilterReason(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistoryFilterAgreement = useCallback((val) => {
+    setHistoryFilterAgreement(val);
+    setHistoryPage(1);
+  }, []);
+  const updateHistorySortType = useCallback((val) => {
+    setHistorySortType(val);
+    setHistoryPage(1);
+  }, []);
 
   // Filter historical list based on search term, date range, items, locations, reasons, agreements, and sorting
   const filteredWithdrawals = useMemo(() => {
@@ -331,10 +382,16 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
 
     result.sort((a, b) => {
       if (historySortType === 'date-asc') {
-        return (a.date || '').localeCompare(b.date || '') || a.id - b.id;
+        const cmpDate = (a.date || '').localeCompare(b.date || '');
+        if (cmpDate !== 0) return cmpDate;
+        const numA = Number(a.id), numB = Number(b.id);
+        return (!isNaN(numA) && !isNaN(numB)) ? numA - numB : String(a.id || '').localeCompare(String(b.id || ''));
       }
       if (historySortType === 'date-desc') {
-        return (b.date || '').localeCompare(a.date || '') || b.id - a.id;
+        const cmpDate = (b.date || '').localeCompare(a.date || '');
+        if (cmpDate !== 0) return cmpDate;
+        const numA = Number(a.id), numB = Number(b.id);
+        return (!isNaN(numA) && !isNaN(numB)) ? numB - numA : String(b.id || '').localeCompare(String(a.id || ''));
       }
       if (historySortType === 'name-asc') {
         return (a.itemName || '').localeCompare(b.itemName || '', 'th');
@@ -410,7 +467,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
 
   const handleLotAmountChange = (lotId, val) => {
     const num = Number(val) || 0;
-    const lot = inventory.find(i => i.id === lotId);
+    const lot = inventoryById.get(lotId);
     if (!lot) return;
     const pendingAmt = lotPendingAmounts[lot.id] || 0;
     const displayRemaining = lot.remainingQty - pendingAmt;
@@ -491,14 +548,26 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
     if (cart.length === 0) return;
     
     const nowIso = new Date().toISOString();
-    let totalDeductedLots = 0;
+    const cartCount = cart.length;
+    const cartByLotId = new Map();
+    cart.forEach(c => {
+      const key = String(c.lotId);
+      let arr = cartByLotId.get(key);
+      if (!arr) {
+        arr = [];
+        cartByLotId.set(key, arr);
+      }
+      arr.push(c);
+    });
+    const totalDeductedLots = inventory.reduce(
+      (count, item) => count + (item && cartByLotId.has(String(item.id)) ? 1 : 0),
+      0
+    );
 
     setInventory(prev => {
       return prev.map(item => {
-        // Find all cart entries for this lot using String id comparison
-        const cartEntriesForLot = cart.filter(c => String(c.lotId) === String(item.id));
-        if (cartEntriesForLot.length > 0) {
-          totalDeductedLots++;
+        const cartEntriesForLot = cartByLotId.get(String(item.id));
+        if (cartEntriesForLot && cartEntriesForLot.length > 0) {
           const totalDeduction = cartEntriesForLot.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
           const newWithdrawals = cartEntriesForLot.map(c => ({
             id: c.id || (Date.now() + Math.random()),
@@ -519,7 +588,6 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
       });
     });
     
-    const cartCount = cart.length;
     setCart([]);
     setTimeout(() => {
       alert(`บันทึกการตัดจ่ายทั้งหมดเรียบร้อยแล้ว (จำนวน ${cartCount} รายการ ใน ${totalDeductedLots} Lot)`);
@@ -537,19 +605,14 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
   };
 
   const effectiveHistoryPageSize = historyPageSize === 'all' ? filteredWithdrawals.length : Number(historyPageSize);
+  const totalHistoryPages = historyPageSize === 'all' || effectiveHistoryPageSize <= 0 ? 1 : Math.max(1, Math.ceil(filteredWithdrawals.length / effectiveHistoryPageSize));
+  const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
+
   const paginatedWithdrawals = useMemo(() => {
     if (historyPageSize === 'all') return filteredWithdrawals;
-    const start = (historyPage - 1) * effectiveHistoryPageSize;
+    const start = (safeHistoryPage - 1) * effectiveHistoryPageSize;
     return filteredWithdrawals.slice(start, start + effectiveHistoryPageSize);
-  }, [filteredWithdrawals, historyPage, effectiveHistoryPageSize, historyPageSize]);
-
-  const handleSelectAllHistory = (e) => {
-    if (e.target.checked) {
-      setSelectedHistoryIds(filteredWithdrawals.map(w => w.id));
-    } else {
-      setSelectedHistoryIds([]);
-    }
-  };
+  }, [filteredWithdrawals, safeHistoryPage, effectiveHistoryPageSize, historyPageSize]);
 
   const handleCancelWithdrawal = (withdrawalId) => {
     // Find the lot containing this withdrawal
@@ -850,7 +913,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                   <td class="col-inhouse">${escapeHTML(w.inhouseLot) || '-'}</td>
                   <td class="col-agreement" style="color: #0284c7; font-weight: 500;">${escapeHTML(w.agreementId) || '-'}</td>
                   <td class="col-qty" style="font-weight: 700; color: #dc2626; text-align: right;">
-                    ${w.isCancelled ? `<s>-${w.amount.toLocaleString()}</s> <span style="font-size: 10px; color: #ef4444; display: block;">(ยกเลิกแล้ว)</span>` : `-${w.amount.toLocaleString()}`}
+                    ${w.isCancelled ? `<s>-${Number(w.amount || 0).toLocaleString()}</s> <span style="font-size: 10px; color: #ef4444; display: block;">(ยกเลิกแล้ว)</span>` : `-${Number(w.amount || 0).toLocaleString()}`}
                   </td>
                   <td class="col-unit">${escapeHTML(w.unit) || 'ชิ้น'}</td>
                   <td class="col-location">${escapeHTML(w.location) || '-'}</td>
@@ -859,7 +922,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
               `).join('')}
               <tr id="total-row" class="total-row">
                 <td id="total-label-cell" colspan="5" style="text-align: right;">รวมจำนวนตัดจ่ายทั้งสิ้น:</td>
-                <td id="total-val-cell" class="col-qty" style="color: #dc2626; text-align: right;">-${withdrawalList.reduce((sum, w) => sum + (w.isCancelled ? 0 : w.amount), 0).toLocaleString()}</td>
+                <td id="total-val-cell" class="col-qty" style="color: #dc2626; text-align: right;">-${withdrawalList.reduce((sum, w) => sum + (w.isCancelled ? 0 : Number(w.amount || 0)), 0).toLocaleString()}</td>
                 <td id="total-unit-cell" class="col-unit" colspan="3">หน่วยตามรายการ</td>
               </tr>
             </tbody>
@@ -1271,7 +1334,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                   <td class="col-inhouse">${escapeHTML(w.inhouseLot) || '-'}</td>
                   <td class="col-agreement" style="color: #0284c7; font-weight: 500;">${escapeHTML(w.agreementId) || '-'}</td>
                   <td class="col-qty" style="font-weight: 700; color: #dc2626; text-align: right;">
-                    ${w.isCancelled ? `<s>-${w.amount.toLocaleString()}</s> <span style="font-size: 10px; color: #ef4444; display: block;">(ยกเลิกแล้ว)</span>` : `-${w.amount.toLocaleString()}`}
+                    ${w.isCancelled ? `<s>-${Number(w.amount || 0).toLocaleString()}</s> <span style="font-size: 10px; color: #ef4444; display: block;">(ยกเลิกแล้ว)</span>` : `-${Number(w.amount || 0).toLocaleString()}`}
                   </td>
                   <td class="col-unit">${escapeHTML(w.unit) || 'ชิ้น'}</td>
                   <td class="col-location">${escapeHTML(w.location) || '-'}</td>
@@ -1280,7 +1343,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
               `).join('')}
               <tr id="total-row" class="total-row">
                 <td id="total-label-cell" colspan="5" style="text-align: right;">รวมจำนวนตัดจ่ายทั้งสิ้น:</td>
-                <td id="total-val-cell" class="col-qty" style="color: #dc2626; text-align: right;">-${reportList.reduce((sum, w) => sum + (w.isCancelled ? 0 : w.amount), 0).toLocaleString()}</td>
+                <td id="total-val-cell" class="col-qty" style="color: #dc2626; text-align: right;">-${reportList.reduce((sum, w) => sum + (w.isCancelled ? 0 : Number(w.amount || 0)), 0).toLocaleString()}</td>
                 <td id="total-unit-cell" class="col-unit" colspan="4">หน่วยตามรายการ</td>
               </tr>
             </tbody>
@@ -1846,12 +1909,12 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                           boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.15), 0 4px 6px -2px rgba(0, 0, 0, 0.05)'
                         }}
                       >
-                        {((items ? items.filter(item => item.name.toLowerCase().includes(searchQuery.toLowerCase())) : []).length === 0) ? (
+                        {filteredItemOptions.length === 0 ? (
                           <div style={{ padding: '0.75rem 1rem', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
                             ไม่พบสินค้าที่ตรงกับคำค้นหา
                           </div>
                         ) : (
-                          (items ? items.filter(item => item.name.toLowerCase().includes(searchQuery.toLowerCase())) : []).map(item => (
+                          filteredItemOptions.map(item => (
                             <div
                               key={item.name}
                               style={{
@@ -1966,7 +2029,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                   availableLots.map(lot => {
                     const pendingAmt = lotPendingAmounts[lot.id] || 0;
                     const displayRemaining = lot.remainingQty - pendingAmt;
-                    const isSelected = selectedLotIds.includes(lot.id);
+                    const isSelected = selectedLotIdSet.has(lot.id);
                     return (
                       <div 
                         key={lot.id} 
@@ -2046,7 +2109,8 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                   <div style={{ padding: '1rem', background: 'rgba(255,255,255,0.02)', borderRadius: '8px', borderLeft: '4px solid var(--accent-color)' }}>
                     {selectedLotIds.length === 1 ? (
                       (() => {
-                        const lot = inventory.find(i => i.id === selectedLotIds[0]);
+                        const lot = inventoryById.get(selectedLotIds[0]);
+                        if (!lot) return null;
                         const pendingAmt = lotPendingAmounts[lot.id] || 0;
                         const displayRemaining = lot.remainingQty - pendingAmt;
                         return (
@@ -2074,7 +2138,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       })()
                     ) : (
                       (() => {
-                        const selectedLotsData = inventory.filter(i => selectedLotIds.includes(i.id));
+                        const selectedLotsData = selectedLotIds.map(id => inventoryById.get(id)).filter(Boolean);
                         const totalRemainingInSelected = selectedLotsData.reduce((sum, l) => {
                           const pendingAmt = lotPendingAmounts[l.id] || 0;
                           return sum + (l.remainingQty - pendingAmt);
@@ -2121,7 +2185,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                         className="btn btn-secondary" 
                         style={{ fontSize: '0.7rem', padding: '0.3rem 0.6rem' }}
                         onClick={() => {
-                          const selectedLotsData = inventory.filter(i => selectedLotIds.includes(i.id));
+                          const selectedLotsData = selectedLotIds.map(id => inventoryById.get(id)).filter(Boolean);
                           const totalRemainingInSelected = selectedLotsData.reduce((sum, l) => {
                             const pendingAmt = lotPendingAmounts[l.id] || 0;
                             return sum + (l.remainingQty - pendingAmt);
@@ -2329,7 +2393,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                 <>
                   <button 
                     className="btn" 
-                    onClick={() => printRawMaterialRequisitionPDF(historicalWithdrawals.filter(w => selectedHistoryIds.includes(w.id)))}
+                    onClick={() => printRawMaterialRequisitionPDF(historicalWithdrawals.filter(w => selectedHistoryIdSet.has(w.id)))}
                     style={{ 
                       background: 'rgba(16, 185, 129, 0.1)', 
                       color: '#10b981', 
@@ -2343,7 +2407,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                   </button>
                   <button 
                     className="btn" 
-                    onClick={() => printWithdrawalPDF(historicalWithdrawals.filter(w => selectedHistoryIds.includes(w.id)))}
+                    onClick={() => printWithdrawalPDF(historicalWithdrawals.filter(w => selectedHistoryIdSet.has(w.id)))}
                     style={{ 
                       background: 'rgba(234, 88, 12, 0.1)', 
                       color: '#ea580c', 
@@ -2367,7 +2431,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                 type="text" 
                 placeholder="ค้นหาประวัติการตัดจ่ายตามชื่อสินค้า, Lot no., หรือเหตุผล..." 
                 value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
+                onChange={(e) => updateHistorySearch(e.target.value)}
                 style={{ border: 'none', background: 'transparent', padding: '0.5rem', width: '100%' }}
               />
             </div>
@@ -2377,7 +2441,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
               <input 
                 type="date" 
                 value={historyStartDate}
-                onChange={(e) => setHistoryStartDate(e.target.value)}
+                onChange={(e) => updateHistoryStartDate(e.target.value)}
                 style={{ 
                   padding: '0.3rem 0.5rem', 
                   fontSize: '0.78rem', 
@@ -2392,7 +2456,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
               <input 
                 type="date" 
                 value={historyEndDate}
-                onChange={(e) => setHistoryEndDate(e.target.value)}
+                onChange={(e) => updateHistoryEndDate(e.target.value)}
                 style={{ 
                   padding: '0.3rem 0.5rem', 
                   fontSize: '0.78rem', 
@@ -2418,6 +2482,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                   setHistoryFilterLocation('All');
                   setHistoryFilterReason('All');
                   setHistorySortType('date-desc');
+                  setHistoryPage(1);
                 }}
               >
                 ล้างตัวกรองทั้งหมด
@@ -2432,12 +2497,13 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                   <th style={{ padding: '1rem', width: '40px', verticalAlign: 'middle' }}>
                     <input 
                       type="checkbox" 
-                      checked={paginatedWithdrawals.length > 0 && paginatedWithdrawals.every(w => selectedHistoryIds.includes(w.id))}
+                      checked={paginatedWithdrawals.length > 0 && paginatedWithdrawals.every(w => selectedHistoryIdSet.has(w.id))}
                       onChange={() => {
                         const pageIds = paginatedWithdrawals.map(w => w.id);
-                        const allSelected = pageIds.length > 0 && pageIds.every(id => selectedHistoryIds.includes(id));
+                        const allSelected = pageIds.length > 0 && pageIds.every(id => selectedHistoryIdSet.has(id));
                         if (allSelected) {
-                          setSelectedHistoryIds(prev => prev.filter(id => !pageIds.includes(id)));
+                          const pageIdSet = new Set(pageIds);
+                          setSelectedHistoryIds(prev => prev.filter(id => !pageIdSet.has(id)));
                         } else {
                           setSelectedHistoryIds(prev => Array.from(new Set([...prev, ...pageIds])));
                         }
@@ -2449,7 +2515,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>วันที่ตัดจ่าย</span>
                       <select 
                         value={historySortType.startsWith('date-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
                       >
                         <option value="date-desc">ล่าสุด 🔽</option>
@@ -2462,7 +2528,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>รายการสินค้า</span>
                       <select 
                         value={historySortType.startsWith('name-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', marginBottom: '0.1rem' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -2471,7 +2537,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       </select>
                       <select 
                         value={historyFilterItem} 
-                        onChange={(e) => setHistoryFilterItem(e.target.value)}
+                        onChange={(e) => updateHistoryFilterItem(e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', width: '100%', minWidth: '130px' }}
                       >
                         <option value="All">ทั้งหมด</option>
@@ -2484,7 +2550,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>Supplier / QC Lot</span>
                       <select 
                         value={historySortType.startsWith('supplierLot-') || historySortType.startsWith('inhouseLot-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -2500,7 +2566,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>เลขสัญญา</span>
                       <select 
                         value={historySortType.startsWith('agreement-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', marginBottom: '0.1rem' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -2509,7 +2575,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       </select>
                       <select 
                         value={historyFilterAgreement} 
-                        onChange={(e) => setHistoryFilterAgreement(e.target.value)}
+                        onChange={(e) => updateHistoryFilterAgreement(e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', width: '100%', minWidth: '100px' }}
                       >
                         <option value="All">ทั้งหมด</option>
@@ -2523,7 +2589,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>จำนวนตัดจ่าย</span>
                       <select 
                         value={historySortType.startsWith('amount-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -2537,7 +2603,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>ที่เก็บเดิม</span>
                       <select 
                         value={historySortType.startsWith('location-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', marginBottom: '0.1rem' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -2546,7 +2612,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       </select>
                       <select 
                         value={historyFilterLocation} 
-                        onChange={(e) => setHistoryFilterLocation(e.target.value)}
+                        onChange={(e) => updateHistoryFilterLocation(e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', width: '100%' }}
                       >
                         <option value="All">ทั้งหมด</option>
@@ -2559,7 +2625,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>เหตุผล / หมายเหตุ</span>
                       <select 
                         value={historySortType.startsWith('reason-') ? historySortType : 'none'} 
-                        onChange={(e) => setHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
+                        onChange={(e) => updateHistorySortType(e.target.value === 'none' ? 'date-desc' : e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--accent-color)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', marginBottom: '0.1rem' }}
                       >
                         <option value="none">ปกติ ↕️</option>
@@ -2568,7 +2634,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       </select>
                       <select 
                         value={historyFilterReason} 
-                        onChange={(e) => setHistoryFilterReason(e.target.value)}
+                        onChange={(e) => updateHistoryFilterReason(e.target.value)}
                         style={{ fontSize: '0.68rem', padding: '0.15rem', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', cursor: 'pointer', width: '100%', minWidth: '120px' }}
                       >
                         <option value="All">ทั้งหมด</option>
@@ -2592,7 +2658,7 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
                       <td style={{ padding: '1rem' }}>
                         <input 
                           type="checkbox" 
-                          checked={selectedHistoryIds.includes(w.id)}
+                          checked={selectedHistoryIdSet.has(w.id)}
                           onChange={() => handleSelectHistory(w.id)}
                         />
                       </td>
@@ -2680,11 +2746,14 @@ const Withdrawal = ({ inventory = [], setInventory, items = [] }) => {
               </tbody>
             </table>
             <Pagination
-              currentPage={historyPage}
+              currentPage={safeHistoryPage}
               totalItems={filteredWithdrawals.length}
               pageSize={historyPageSize}
               onPageChange={setHistoryPage}
-              onPageSizeChange={setHistoryPageSize}
+              onPageSizeChange={(newSize) => {
+                setHistoryPageSize(newSize);
+                setHistoryPage(1);
+              }}
               itemName="รายการตัดจ่าย"
             />
           </div>

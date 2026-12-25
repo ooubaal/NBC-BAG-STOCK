@@ -205,7 +205,6 @@ const Agreements = ({
   items, 
   isSyncing = false, 
   isAdmin = false, 
-  currentUser = null,
   isDataFromCache = false,
   lastCloudSync = null,
   isRefreshing = false,
@@ -216,10 +215,6 @@ const Agreements = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery]);
 
 
 
@@ -273,18 +268,16 @@ const Agreements = ({
 
   const handleDeleteCardAttachment = (agreementId, fileIndex, fileName) => {
     if (window.confirm(`คุณต้องการลบเอกสารแนบ "${fileName}" จากสัญญานี้ใช่หรือไม่?`)) {
-      const updated = agreements.map(ag => {
+      setAgreements(prev => prev.map(ag => {
         if (ag.id === agreementId) {
           const cleanAttachments = (ag.attachments || []).filter((_, idx) => idx !== fileIndex);
-          // Update both the base object and the processed schedule properties
           return {
             ...ag,
             attachments: cleanAttachments
           };
         }
         return ag;
-      });
-      setAgreements(updated);
+      }));
     }
   };
 
@@ -322,6 +315,7 @@ const Agreements = ({
     }
 
     // Clean and validate tentative schedule rows
+    const editUnitByItem = new Map((editForm.itemsList || []).map(i => [i.itemName, i.unit]));
     const cleanedTentative = (editForm.tentativeSchedule || [])
       .filter(s => s && (s.quantity !== '' && s.quantity !== undefined && Number(s.quantity) > 0))
       .map((s, idx) => ({
@@ -330,7 +324,7 @@ const Agreements = ({
         date: s.date || editForm.startDate || new Date().toISOString().split('T')[0],
         itemName: s.itemName || (editForm.itemsList[0] ? editForm.itemsList[0].itemName : ''),
         quantity: Number(s.quantity),
-        unit: s.unit || (editForm.itemsList.find(i => i.itemName === s.itemName) ? editForm.itemsList.find(i => i.itemName === s.itemName).unit : 'ชิ้น'),
+        unit: s.unit || editUnitByItem.get(s.itemName) || 'ชิ้น',
         remarks: s.remarks || ''
       }));
 
@@ -603,8 +597,10 @@ const Agreements = ({
         const lastDate = currentTentative[currentTentative.length - 1].date;
         if (lastDate) {
           const d = new Date(lastDate);
-          d.setMonth(d.getMonth() + 1);
-          nextDate = d.toISOString().split('T')[0];
+          if (!Number.isNaN(d.getTime())) {
+            d.setMonth(d.getMonth() + 1);
+            nextDate = d.toISOString().split('T')[0];
+          }
         }
       }
 
@@ -664,8 +660,10 @@ const Agreements = ({
         const lastDate = currentTentative[currentTentative.length - 1].date;
         if (lastDate) {
           const d = new Date(lastDate);
-          d.setMonth(d.getMonth() + 1);
-          nextDate = d.toISOString().split('T')[0];
+          if (!Number.isNaN(d.getTime())) {
+            d.setMonth(d.getMonth() + 1);
+            nextDate = d.toISOString().split('T')[0];
+          }
         }
       }
 
@@ -828,13 +826,14 @@ const Agreements = ({
       return;
     }
 
-    const isDuplicate = agreements.some(ag => ag.id.toLowerCase() === newAgreement.id.toLowerCase());
+    const isDuplicate = agreements.some(ag => ag.id && ag.id.toLowerCase() === newAgreement.id.trim().toLowerCase());
     if (isDuplicate) {
       alert("มีเลขที่สัญญานี้อยู่ในระบบแล้ว กรุณาใช้เลขที่สัญญาอื่น");
       return;
     }
 
     // Clean and validate tentative schedule rows
+    const newUnitByItem = new Map((newAgreement.itemsList || []).map(i => [i.itemName, i.unit]));
     const cleanedTentative = (newAgreement.tentativeSchedule || [])
       .filter(s => s && (s.quantity !== '' && s.quantity !== undefined && Number(s.quantity) > 0))
       .map((s, idx) => ({
@@ -843,7 +842,7 @@ const Agreements = ({
         date: s.date || newAgreement.startDate || new Date().toISOString().split('T')[0],
         itemName: s.itemName || (newAgreement.itemsList[0] ? newAgreement.itemsList[0].itemName : ''),
         quantity: Number(s.quantity),
-        unit: s.unit || (newAgreement.itemsList.find(i => i.itemName === s.itemName) ? newAgreement.itemsList.find(i => i.itemName === s.itemName).unit : 'ชิ้น'),
+        unit: s.unit || newUnitByItem.get(s.itemName) || 'ชิ้น',
         remarks: s.remarks || ''
       }));
 
@@ -919,15 +918,40 @@ const Agreements = ({
 
   // Compute calculated metrics for each agreement dynamically to prevent sync errors
   const processedAgreements = useMemo(() => {
+    // Pre-group active inventory lots by agreementId (O(n) instead of O(agreements * inventory))
+    const deliveriesByAgreement = new Map();
+    (inventory || []).forEach(lot => {
+      if (lot.isCancelled || !lot.agreementId) return;
+      let list = deliveriesByAgreement.get(lot.agreementId);
+      if (!list) {
+        list = [];
+        deliveriesByAgreement.set(lot.agreementId, list);
+      }
+      list.push(lot);
+    });
+
+    const todayStr = new Date().toISOString().split('T')[0];
+
     return agreements.map(ag => {
       // Find all inventory lots linked to this agreement
-      const deliveries = inventory.filter(lot => lot.agreementId === ag.id && !lot.isCancelled);
+      const deliveries = deliveriesByAgreement.get(ag.id) || [];
+
+      // Group deliveries for this agreement by itemName for O(1) lookup
+      const deliveriesByItem = new Map();
+      deliveries.forEach(lot => {
+        let list = deliveriesByItem.get(lot.itemName);
+        if (!list) {
+          list = [];
+          deliveriesByItem.set(lot.itemName, list);
+        }
+        list.push(lot);
+      });
 
       // Compute stats for each item in the itemsList
       const itemsListWithStats = (ag.itemsList || [
         { itemName: ag.itemName, totalQty: ag.totalQty, freeQty: ag.freeQty || 0, unit: ag.unit }
       ]).map(item => {
-        const itemDeliveries = deliveries.filter(lot => lot.itemName === item.itemName);
+        const itemDeliveries = deliveriesByItem.get(item.itemName) || [];
 
         const acceptedDeliveries = itemDeliveries.filter(lot => lot.acceptanceStatus === 'Accepted');
 
@@ -1019,7 +1043,6 @@ const Agreements = ({
 
       // Compute Tentative Delivery Schedule metrics
       const rawTentative = ag.tentativeSchedule || [];
-      const todayStr = new Date().toISOString().split('T')[0];
       
       // Map and sort tentative rounds
       const sortedTentative = [...rawTentative].sort((a, b) => {
@@ -1030,10 +1053,11 @@ const Agreements = ({
 
       // Track cumulative delivered quantities per item to determine tentative status
       const cumulativeDeliveredPerItem = {};
+      const itemStatsByName = new Map(itemsListWithStats.map(i => [i.itemName, i]));
 
       const processedTentativeSchedule = sortedTentative.map((round, rIdx) => {
         const targetItemName = round.itemName || (itemsListWithStats[0] ? itemsListWithStats[0].itemName : '');
-        const matchedItemStats = itemsListWithStats.find(i => i.itemName === targetItemName);
+        const matchedItemStats = itemStatsByName.get(targetItemName);
         const totalAcceptedForItem = matchedItemStats ? matchedItemStats.acceptedQty : 0;
         const plannedQty = Number(round.quantity || 0);
 
@@ -1389,10 +1413,10 @@ const Agreements = ({
                   <td class="col-agreement" style="font-weight: 600;">${index === 0 ? escapeHTML(ag.id) : ''}</td>
                   <td class="col-supplier">${index === 0 ? escapeHTML(ag.supplier) : ''}</td>
                   <td class="col-item" style="font-weight: 600;">${escapeHTML(item.itemName)}</td>
-                  <td class="col-totalqty" style="text-align: right;">${item.totalQty.toLocaleString()}</td>
-                  <td class="col-acceptedqty" style="text-align: right; color: #0f5132;">${item.acceptedQty.toLocaleString()}</td>
-                  <td class="col-pendingqty" style="text-align: right; color: #664d03;">${item.pendingQty.toLocaleString()}</td>
-                  <td class="col-outstandingqty" style="text-align: right; font-weight: 700; color: #b71c1c;">${item.outstandingQty.toLocaleString()}</td>
+                  <td class="col-totalqty" style="text-align: right;">${Number(item.totalQty || 0).toLocaleString()}</td>
+                  <td class="col-acceptedqty" style="text-align: right; color: #0f5132;">${Number(item.acceptedQty || 0).toLocaleString()}</td>
+                  <td class="col-pendingqty" style="text-align: right; color: #664d03;">${Number(item.pendingQty || 0).toLocaleString()}</td>
+                  <td class="col-outstandingqty" style="text-align: right; font-weight: 700; color: #b71c1c;">${Number(item.outstandingQty || 0).toLocaleString()}</td>
                   <td class="col-unit">${escapeHTML(item.unit)}</td>
                   <td class="col-enddate nowrap">${index === 0 ? formatDateToDDMMYY(ag.endDate) : ''}</td>
                   <td class="col-status">
@@ -2113,7 +2137,10 @@ const Agreements = ({
                 type="text"
                 placeholder="ค้นหาตามเลขที่สัญญา, คู่สัญญา หรือชื่อสินค้า..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
                 style={{
                   border: 'none',
                   outline: 'none',
@@ -3195,7 +3222,7 @@ const Agreements = ({
 
                           if (typeof valA === 'string') {
                             valA = valA.toLowerCase();
-                            valB = (valB || '').toLowerCase();
+                            valB = String(valB || '').toLowerCase();
                           } else {
                             valA = Number(valA || 0);
                             valB = Number(valB || 0);
@@ -3352,7 +3379,7 @@ const Agreements = ({
                                       const totalDefective = (del.claimReturns || []).reduce((cSum, cr) => cSum + (cr.syncContractAdjustment !== false ? Number(cr.defectiveQty || 0) : 0), 0);
                                       const totalReturned = (del.claimReturns || []).reduce((cSum, cr) => cSum + Number(cr.returnedQty || 0), 0);
                                       const rawWithdrawn = (del.withdrawals || []).filter(w => !w.isCancelled).reduce((sum, w) => sum + Number(w.amount || 0), 0);
-                                      const lotWithdrawn = rawWithdrawn > 0 ? Math.max(0, rawWithdrawn - totalReturned - totalDefective) : Math.max(0, Number(del.quantity || 0) - totalDefective - Number(del.remainingQty !== undefined ? del.remainingQty : del.quantity));
+                                      const lotWithdrawn = rawWithdrawn > 0 ? Math.max(0, rawWithdrawn - totalReturned - totalDefective) : Math.max(0, Number(del.quantity || 0) - totalDefective - Number(del.remainingQty !== undefined ? del.remainingQty : (del.quantity || 0)));
                                       const lotRemaining = del.remainingQty !== undefined ? Number(del.remainingQty) : Number(del.quantity || 0);
                                       const netDeliveredQty = Math.max(0, Number(del.quantity || 0) - totalDefective);
 
@@ -3368,7 +3395,7 @@ const Agreements = ({
                                             <div style={{ fontWeight: 700 }}>{netDeliveredQty.toLocaleString()} {del.unit}</div>
                                             {totalDefective > 0 && (
                                               <div style={{ fontSize: '0.68rem', color: 'var(--danger)', marginTop: '0.1rem' }}>
-                                                (รับเดิม {del.quantity.toLocaleString()} / เคลมชำรุด -{totalDefective.toLocaleString()})
+                                                (รับเดิม {Number(del.quantity || 0).toLocaleString()} / เคลมชำรุด -{totalDefective.toLocaleString()})
                                               </div>
                                             )}
                                           </td>

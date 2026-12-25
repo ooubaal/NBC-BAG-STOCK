@@ -24,7 +24,7 @@ const AcceptanceBadge = ({ status }) => {
 };
 
 const formatDateToDDMMYYYY = (dateStr) => {
-  if (!dateStr) return '';
+  if (!dateStr || typeof dateStr !== 'string') return '';
   const cleanDate = dateStr.split('T')[0];
   const parts = cleanDate.split('-');
   if (parts.length !== 3) return dateStr;
@@ -61,13 +61,21 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
   const [selectedNoteLot, setSelectedNoteLot] = useState(null);
 
   const currentUnit = useMemo(() => {
-    const found = items.find(i => i.name === selectedItem);
+    const found = (items || []).find(i => i.name === selectedItem);
     return found ? found.unit : 'ชิ้น';
   }, [items, selectedItem]);
 
+  const filteredDropdownItems = useMemo(() => {
+    const list = items || [];
+    const q = searchQuery.toLowerCase();
+    if (!q) return list;
+    return list.filter(item => (item.name || '').toLowerCase().includes(q));
+  }, [items, searchQuery]);
+
   const stats = useMemo(() => {
-    const itemRecords = inventory.filter(i => i.itemName === selectedItem);
-    const totalStock = itemRecords.reduce((acc, curr) => acc + Number(curr.remainingQty), 0);
+    const safeInventory = inventory || [];
+    const itemRecords = safeInventory.filter(i => i.itemName === selectedItem);
+    const totalStock = itemRecords.reduce((acc, curr) => acc + Number(curr.remainingQty || 0), 0);
     const lots = itemRecords.map(i => ({ 
       lot: i.supplierLot, 
       inhouseLot: i.inhouseLot, 
@@ -94,6 +102,18 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
       .filter(i => i.qcStatus === 'Reject')
       .reduce((acc, curr) => acc + Number(curr.remainingQty || 0), 0);
 
+    // Pre-group active deliveries for this item by agreementId (O(n) instead of O(agreements * inventory))
+    const deliveriesByAgreement = new Map();
+    itemRecords.forEach(lot => {
+      if (lot.isCancelled || !lot.agreementId) return;
+      let list = deliveriesByAgreement.get(lot.agreementId);
+      if (!list) {
+        list = [];
+        deliveriesByAgreement.set(lot.agreementId, list);
+      }
+      list.push(lot);
+    });
+
     // Remaining quantity not yet called in under agreements (by agreement)
     const contractBreakdowns = [];
     (agreements || []).forEach(ag => {
@@ -105,8 +125,7 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
       if (matchedItems.length === 0) return;
 
       const contractTotalQty = matchedItems.reduce((sum, it) => sum + Number(it.totalQty || 0) + Number(it.freeQty || 0), 0);
-      const itemDeliveries = (inventory || [])
-        .filter(lot => lot.agreementId === ag.id && !lot.isCancelled && lot.itemName === selectedItem);
+      const itemDeliveries = deliveriesByAgreement.get(ag.id) || [];
 
       const acceptedQty = itemDeliveries
         .filter(lot => lot.acceptanceStatus === 'Accepted')
@@ -143,8 +162,14 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
     const openClaimQty = openClaims.reduce((sum, c) => sum + Number(c.quantity || 0), 0);
     
     // Withdrawal rate analysis
-    const allWithdrawals = itemRecords.flatMap(i => (i.withdrawals || []).map(w => ({ ...w, agreementId: i.agreementId || '' })));
-    const totalWithdrawn = allWithdrawals.reduce((acc, curr) => acc + curr.amount, 0);
+    const allWithdrawals = itemRecords
+      .flatMap(i => (i.withdrawals || []).map(w => ({ ...w, agreementId: i.agreementId || '' })))
+      .sort((a, b) => {
+        const aTime = a.date ? new Date(a.date).getTime() : 0;
+        const bTime = b.date ? new Date(b.date).getTime() : 0;
+        return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
+      });
+    const totalWithdrawn = allWithdrawals.reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
     
     // Run-out prediction calculation
     let dailyRate = 0;
@@ -218,7 +243,7 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
 
   const recommendedItems = useMemo(() => {
     const activity = {};
-    items.forEach(it => {
+    (items || []).forEach(it => {
       activity[it.name] = {
         name: it.name,
         lastActiveTime: 0,
@@ -226,7 +251,7 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
       };
     });
     
-    inventory.forEach(invItem => {
+    (inventory || []).forEach(invItem => {
       const name = invItem.itemName;
       if (!activity[name]) {
         activity[name] = { name, lastActiveTime: 0, activityCount: 0 };
@@ -301,8 +326,10 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
       }
 
       if (sortKey === 'date') {
-        const aTime = aVal ? new Date(aVal).getTime() : 0;
-        const bTime = bVal ? new Date(bVal).getTime() : 0;
+        const rawATime = aVal ? new Date(aVal).getTime() : 0;
+        const rawBTime = bVal ? new Date(bVal).getTime() : 0;
+        const aTime = Number.isFinite(rawATime) ? rawATime : 0;
+        const bTime = Number.isFinite(rawBTime) ? rawBTime : 0;
         return sortDirection === 'asc' ? aTime - bTime : bTime - aTime;
       }
 
@@ -419,12 +446,12 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
                     boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.15), 0 4px 6px -2px rgba(0, 0, 0, 0.05)'
                   }}
                 >
-                  {((items ? items.filter(item => item.name.toLowerCase().includes(searchQuery.toLowerCase())) : []).length === 0) ? (
+                  {filteredDropdownItems.length === 0 ? (
                     <div style={{ padding: '0.75rem 1rem', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
                       ไม่พบสินค้าที่ตรงกับคำค้นหา
                     </div>
                   ) : (
-                    (items ? items.filter(item => item.name.toLowerCase().includes(searchQuery.toLowerCase())) : []).map(item => (
+                    filteredDropdownItems.map(item => (
                       <div
                         key={item.name}
                         style={{
@@ -693,7 +720,7 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
                         <AcceptanceBadge status={l.acceptanceStatus} />
                       </td>
                       <td style={{ padding: '0.75rem' }}>
-                        <span className={`status-badge status-${l.status.toLowerCase()}`} style={{ fontSize: '0.65rem' }}>{l.status}</span>
+                        <span className={`status-badge status-${(l.status || '').toLowerCase()}`} style={{ fontSize: '0.65rem' }}>{l.status || '-'}</span>
                       </td>
                       <td style={{ padding: '0.75rem 0.4rem', textAlign: 'center' }}>
                         {l.remarks && l.remarks.trim() !== '' ? (
@@ -735,7 +762,7 @@ const Analytics = ({ inventory, items, agreements = [], claims = [] }) => {
             {stats.withdrawals.length === 0 ? (
               <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem' }}>ยังไม่มีประวัติการตัดจ่ายสำหรับรายการนี้</p>
             ) : (
-              stats.withdrawals.sort((a, b) => new Date(b.date) - new Date(a.date)).map((w, i) => (
+              stats.withdrawals.map((w, i) => (
                 <div key={i} className="glass" style={{ padding: '1rem', borderRadius: '8px', marginBottom: '0.75rem', display: 'flex', justifyContent: 'space-between' }}>
                   <div>
                     <div style={{ fontWeight: 600 }}>{w.reason || "ไม่ระบุเหตุผล"}</div>

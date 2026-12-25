@@ -1,4 +1,3 @@
-import React from 'react';
 import { LogOut, ShieldCheck, UserCheck, User } from 'lucide-react';
 import { logoutFirebase } from '../firebase';
 
@@ -66,7 +65,7 @@ const UserProfileBar = ({ currentUser, isAdmin, onLogout }) => {
             textOverflow: 'ellipsis',
             maxWidth: '120px'
           }}>
-            {currentUser.displayName || currentUser.email.split('@')[0]}
+            {currentUser.displayName || (currentUser.email ? currentUser.email.split('@')[0] : 'User')}
           </span>
 
           <span style={{ 

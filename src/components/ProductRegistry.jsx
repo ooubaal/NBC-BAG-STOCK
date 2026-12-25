@@ -1,8 +1,8 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import Pagination from './Pagination';
 import { Plus, Trash2, Edit2, Check, X, Upload, Download, AlertTriangle, Search } from 'lucide-react';
 
-const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null }) => {
+const ProductRegistry = ({ items, setItems, isAdmin = false }) => {
   const [newItemName, setNewItemName] = useState('');
   const [newItemUnit, setNewItemUnit] = useState('ชิ้น');
   const [customUnit, setCustomUnit] = useState('');
@@ -17,20 +17,28 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchTerm]);
+  const filteredEntries = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+    const result = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item || !item.name) continue;
+      if (!query || item.name.toLowerCase().includes(query)) {
+        result.push({ item, originalIndex: i });
+      }
+    }
+    return result;
+  }, [items, searchTerm]);
 
-  const filteredItems = items.filter(item => 
-    item && item.name && item.name.toLowerCase().includes(searchTerm.trim().toLowerCase())
-  );
+  const effectivePageSize = pageSize === 'all' ? (filteredEntries.length || 1) : Number(pageSize);
+  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(filteredEntries.length / effectivePageSize));
+  const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
 
-  const effectivePageSize = pageSize === 'all' ? filteredItems.length : Number(pageSize);
-  const paginatedItems = useMemo(() => {
-    if (pageSize === 'all') return filteredItems;
-    const start = (currentPage - 1) * effectivePageSize;
-    return filteredItems.slice(start, start + effectivePageSize);
-  }, [filteredItems, currentPage, effectivePageSize, pageSize]);
+  const paginatedEntries = useMemo(() => {
+    if (pageSize === 'all') return filteredEntries;
+    const start = (safeCurrentPage - 1) * effectivePageSize;
+    return filteredEntries.slice(start, start + effectivePageSize);
+  }, [filteredEntries, safeCurrentPage, effectivePageSize, pageSize]);
 
   const addItem = () => {
     if (!newItemName.trim()) return;
@@ -93,10 +101,12 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleImportCSV = (e) => {
-    const file = e.target.files[0];
+    const inputEl = e.target;
+    const file = inputEl.files && inputEl.files[0];
     if (!file) return;
 
     const reader = new FileReader();
@@ -179,9 +189,9 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
       } catch (err) {
         console.error(err);
         alert("การวิเคราะห์ไฟล์ล้มเหลว: " + err.message);
+      } finally {
+        inputEl.value = '';
       }
-      
-      e.target.value = '';
     };
     reader.readAsText(file);
   };
@@ -203,7 +213,7 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
               placeholder="เช่น ชื่อสารเคมี, บรรจุภัณฑ์..." 
               value={newItemName}
               onChange={(e) => setNewItemName(e.target.value)}
-              onKeyPress={(e) => e.key === 'Enter' && addItem()}
+              onKeyDown={(e) => e.key === 'Enter' && addItem()}
             />
           </div>
           <div style={{ flex: 1, minWidth: '150px' }}>
@@ -236,7 +246,7 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
                 placeholder="เช่น หลอด, ม้วน..." 
                 value={customUnit}
                 onChange={(e) => setCustomUnit(e.target.value)}
-                onKeyPress={(e) => e.key === 'Enter' && addItem()}
+                onKeyDown={(e) => e.key === 'Enter' && addItem()}
               />
             </div>
           )}
@@ -312,7 +322,7 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
       <div className="glass card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.5rem' }}>
           <h3 style={{ margin: 0 }}>
-            {searchTerm ? `ผลการค้นหา (${filteredItems.length} จาก ${items.length})` : `รายการทั้งหมด (${items.length})`}
+            {searchTerm ? `ผลการค้นหา (${filteredEntries.length} จาก ${items.length})` : `รายการทั้งหมด (${items.length})`}
           </h3>
           
           <div className="glass" style={{ 
@@ -330,7 +340,10 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
               type="text" 
               placeholder="ค้นหาชื่อพัสดุ..." 
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setCurrentPage(1);
+              }}
               style={{ 
                 border: 'none', 
                 background: 'transparent', 
@@ -343,7 +356,10 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
             />
             {searchTerm && (
               <button 
-                onClick={() => setSearchTerm('')}
+                onClick={() => {
+                  setSearchTerm('');
+                  setCurrentPage(1);
+                }}
                 style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center' }}
               >
                 <X size={16} />
@@ -353,8 +369,7 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-          {paginatedItems.map((item) => {
-            const originalIndex = items.findIndex(x => x && x.name === item.name);
+          {paginatedEntries.map(({ item, originalIndex }) => {
             return (
               <div key={originalIndex} className="glass" style={{ padding: '1rem', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 {editingIndex === originalIndex ? (
@@ -408,15 +423,15 @@ const ProductRegistry = ({ items, setItems, isAdmin = false, currentUser = null 
               </div>
             );
           })}
-          {filteredItems.length === 0 && (
+          {filteredEntries.length === 0 && (
             <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>
               {items.length === 0 ? "ไม่มีข้อมูลพัสดุในทะเบียน" : "ไม่พบพัสดุที่ค้นหา"}
             </div>
           )}
         </div>
         <Pagination
-          currentPage={currentPage}
-          totalItems={filteredItems.length}
+          currentPage={safeCurrentPage}
+          totalItems={filteredEntries.length}
           pageSize={pageSize}
           onPageChange={setCurrentPage}
           onPageSizeChange={setPageSize}

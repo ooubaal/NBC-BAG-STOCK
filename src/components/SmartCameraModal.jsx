@@ -25,23 +25,30 @@ const SmartCameraModal = ({
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const tesseractWorkerRef = useRef(null);
+  const sessionIdRef = useRef(0);
 
-  const stopCamera = useCallback(() => {
+  // Release camera hardware tracks and DOM srcObject without calling React setState
+  const releaseCameraMedia = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(t => {
-        try { t.stop(); } catch {}
+        try { t.stop(); } catch { /* ignore already stopped track */ }
       });
       streamRef.current = null;
     }
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+  }, []);
+
+  const stopCamera = useCallback(() => {
+    releaseCameraMedia();
     setIsStreamReady(false);
     setTorchOn(false);
     setHasTorch(false);
-  }, []);
+  }, [releaseCameraMedia]);
 
   const startCamera = useCallback(async (targetDeviceId = null) => {
+    const mySession = ++sessionIdRef.current;
     stopCamera();
     setCameraError('');
     setIsCameraLoading(true);
@@ -72,11 +79,23 @@ const SmartCameraModal = ({
         }).catch(() => navigator.mediaDevices.getUserMedia({ video: true, audio: false }));
       }
 
+      // If modal closed or another startCamera() superseded this call, stop tracks immediately
+      if (mySession !== sessionIdRef.current) {
+        mediaStream.getTracks().forEach(t => {
+          try { t.stop(); } catch { /* ignore */ }
+        });
+        return;
+      }
+
       streamRef.current = mediaStream;
 
       // Enumerate available video input devices AFTER permission is granted
       if (navigator.mediaDevices.enumerateDevices) {
         const allDevices = await navigator.mediaDevices.enumerateDevices();
+        if (mySession !== sessionIdRef.current) {
+          releaseCameraMedia();
+          return;
+        }
         const videoInputs = allDevices.filter(d => d.kind === 'videoinput');
         setDevices(videoInputs);
       }
@@ -97,7 +116,16 @@ const SmartCameraModal = ({
             setTimeout(resolve, 1500);
           }
         });
+        if (mySession !== sessionIdRef.current) {
+          releaseCameraMedia();
+          return;
+        }
         await videoEl.play().catch(() => {});
+      }
+
+      if (mySession !== sessionIdRef.current) {
+        releaseCameraMedia();
+        return;
       }
 
       setIsStreamReady(true);
@@ -110,9 +138,10 @@ const SmartCameraModal = ({
           if (caps && caps.torch) {
             setHasTorch(true);
           }
-        } catch {}
+        } catch { /* device does not support getCapabilities */ }
       }
     } catch (err) {
+      if (mySession !== sessionIdRef.current) return;
       console.warn("Camera init warning:", err);
       stopCamera();
       if (err.message === 'UNSUPPORTED_BROWSER') {
@@ -123,26 +152,33 @@ const SmartCameraModal = ({
         setCameraError('ไม่สามารถเปิดกล้องสดได้ กรุณาลองกดเปิดกล้องใหม่ หรือใช้ปุ่มถ่ายรูป/เลือกรูปด้านล่างแทน');
       }
     } finally {
-      setIsCameraLoading(false);
+      if (mySession === sessionIdRef.current) {
+        setIsCameraLoading(false);
+      }
     }
-  }, [stopCamera]);
+  }, [stopCamera, releaseCameraMedia]);
 
   // Initialize camera stream only when modal opens or user switches camera
   useEffect(() => {
     if (!isOpen) {
-      stopCamera();
+      sessionIdRef.current += 1;
+      releaseCameraMedia();
       return;
     }
 
-    setMatches([]);
-    setProcessStatus('');
-    setCameraError('');
-    startCamera(currentDeviceId);
+    const timerId = setTimeout(() => {
+      setMatches([]);
+      setProcessStatus('');
+      setCameraError('');
+      startCamera(currentDeviceId);
+    }, 0);
 
     return () => {
-      stopCamera();
+      clearTimeout(timerId);
+      sessionIdRef.current += 1;
+      releaseCameraMedia();
     };
-  }, [isOpen, currentDeviceId, startCamera, stopCamera]);
+  }, [isOpen, currentDeviceId, startCamera, releaseCameraMedia]);
 
   // Clean up worker on unmount
   useEffect(() => {
@@ -183,6 +219,7 @@ const SmartCameraModal = ({
   const preprocessImage = (imageSource, isFileInput = false) => {
     const canvas = canvasRef.current || document.createElement('canvas');
     const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
 
     let srcW = imageSource.videoWidth || imageSource.width;
     let srcH = imageSource.videoHeight || imageSource.height;
@@ -316,14 +353,21 @@ const SmartCameraModal = ({
   };
 
   const handleFileUpload = (e) => {
-    const file = e.target.files && e.target.files[0];
+    const inputEl = e.target;
+    const file = inputEl.files && inputEl.files[0];
     if (!file) return;
 
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
       URL.revokeObjectURL(url);
+      inputEl.value = '';
       processImageForOCR(img, true);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      inputEl.value = '';
+      setProcessStatus('ไม่สามารถเปิดไฟล์รูปภาพได้ กรุณาเลือกไฟล์ภาพที่ถูกต้อง');
     };
     img.src = url;
   };

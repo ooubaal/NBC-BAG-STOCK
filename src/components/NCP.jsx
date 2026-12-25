@@ -11,6 +11,16 @@ try {
   pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs`;
 }
 
+const escapeHTML = (str) => {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+};
+
 const SearchableSelect = ({ value, onChange, options = [], placeholder, disabled, style }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -258,42 +268,46 @@ const processUploadFile = async (file) => {
       const arrayBuffer = await file.arrayBuffer();
       const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
       const pdfDoc = await loadingTask.promise;
-      const numPages = pdfDoc.numPages;
-      const pages = [];
+      try {
+        const numPages = pdfDoc.numPages;
+        const pages = [];
 
-      for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-        const page = await pdfDoc.getPage(pageNum);
-        // Scale 1.6 renders at crisp HD resolution for crystal clear text readability
-        const viewport = page.getViewport({ scale: 1.6 });
+        for (let pageNum = 1; pageNum <= numPages; pageNum++) {
+          const page = await pdfDoc.getPage(pageNum);
+          // Scale 1.6 renders at crisp HD resolution for crystal clear text readability
+          const viewport = page.getViewport({ scale: 1.6 });
 
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
 
-        // Draw clean white background for transparency
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+          // Draw clean white background for transparency
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        await page.render({
-          canvasContext: ctx,
-          viewport: viewport
-        }).promise;
+          await page.render({
+            canvasContext: ctx,
+            viewport: viewport
+          }).promise;
 
-        // Compress page to high-readability lightweight JPEG (0.65 quality saves 90%+ storage)
-        const compressedPageData = canvas.toDataURL('image/jpeg', 0.65);
-        pages.push(compressedPageData);
+          // Compress page to high-readability lightweight JPEG (0.65 quality saves 90%+ storage)
+          const compressedPageData = canvas.toDataURL('image/jpeg', 0.65);
+          pages.push(compressedPageData);
+        }
+
+        return {
+          isPdf: true,
+          fileName: file.name,
+          fileSize: file.size,
+          totalPages: numPages,
+          pages: pages,
+          thumbnail: pages[0],
+          uploadedAt: new Date().toISOString()
+        };
+      } finally {
+        await pdfDoc.destroy();
       }
-
-      return {
-        isPdf: true,
-        fileName: file.name,
-        fileSize: file.size,
-        totalPages: numPages,
-        pages: pages,
-        thumbnail: pages[0],
-        uploadedAt: new Date().toISOString()
-      };
     } catch (err) {
       console.error("PDF processing error:", err);
       // Fallback: Read as data URL if pdfjs encounters an issue
@@ -350,11 +364,13 @@ const modalContentStyle = {
 };
 
 const formatThaiDate = (dateStr) => {
-  if (!dateStr) return '-';
+  if (!dateStr || typeof dateStr !== 'string') return '-';
   const parts = dateStr.split('-');
   if (parts.length !== 3) return dateStr;
   const [yyyy, mm, dd] = parts;
-  const thaiYear = parseInt(yyyy, 10) + 543;
+  const parsedYear = parseInt(yyyy, 10);
+  if (Number.isNaN(parsedYear)) return dateStr;
+  const thaiYear = parsedYear + 543;
   return `${dd}/${mm}/${thaiYear}`;
 };
 
@@ -386,8 +402,24 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
   const [newClaim, setNewClaim] = useState(initialNewClaim);
 
   const availableLots = useMemo(() => {
-    return inventory.filter(i => i.itemName === newClaim.itemName);
+    return (inventory || []).filter(i => i.itemName === newClaim.itemName);
   }, [inventory, newClaim.itemName]);
+
+  const availableEditLots = useMemo(() => {
+    if (!editingClaim) return [];
+    return (inventory || []).filter(i => i.itemName === editingClaim.itemName);
+  }, [inventory, editingClaim]);
+
+  const claimCounts = useMemo(() => {
+    const list = claims || [];
+    let active = 0;
+    let completed = 0;
+    list.forEach(c => {
+      if (c.status === 'Returned') completed += 1;
+      else active += 1;
+    });
+    return { active, completed, all: list.length };
+  }, [claims]);
 
   const filteredClaims = useMemo(() => {
     let base = claims;
@@ -461,7 +493,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
       returnedDate: ''
     };
 
-    setClaims([...claims, claimToAdd]);
+    setClaims(prev => [...prev, claimToAdd]);
     setIsAdding(false);
     setNewClaim({
       itemName: (items && items.length > 0) ? items[0].name : '',
@@ -477,7 +509,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
 
   const updateStatus = (id, status) => {
     const today = new Date().toISOString().split('T')[0];
-    setClaims(claims.map(c => {
+    setClaims(prev => prev.map(c => {
       if (c.id === id) {
         return { 
           ...c, 
@@ -491,7 +523,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
   };
 
   const deleteClaim = (id) => {
-    setClaims(claims.filter(c => c.id !== id));
+    setClaims(prev => prev.filter(c => c.id !== id));
     setConfirmDeleteClaimId(null);
   };
 
@@ -500,7 +532,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
       alert("กรุณากรอกข้อมูลที่จำเป็นให้ครบถ้วน");
       return;
     }
-    setClaims(claims.map(c => c.id === editingClaim.id ? editingClaim : c));
+    setClaims(prev => prev.map(c => c.id === editingClaim.id ? editingClaim : c));
     setEditingClaim(null);
   };
 
@@ -508,7 +540,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
     if (!file) return;
     processUploadFile(file).then(processed => {
       if (!processed) return;
-      setClaims(claims.map(c => {
+      setClaims(prev => prev.map(c => {
         if (c.id === id) {
           const currentImages = Array.isArray(c.images?.[step]) 
             ? c.images[step] 
@@ -527,7 +559,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
   };
 
   const handleRemoveImage = (id, step, index) => {
-    setClaims(claims.map(c => {
+    setClaims(prev => prev.map(c => {
       if (c.id === id) {
         const currentImages = Array.isArray(c.images?.[step]) 
           ? c.images[step] 
@@ -552,16 +584,6 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
       alert("กรุณาอนุญาตให้เบราว์เซอร์เปิด Pop-up เพื่อเปิดหน้าพิมพ์เอกสาร");
       return;
     }
-
-    const escapeHTML = (str) => {
-      if (!str) return '';
-      return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-    };
 
     const statusLabels = {
       'Claiming': 'กำลังเคลม (Claiming)',
@@ -838,7 +860,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
     const htmlContent = `
       <html>
         <head>
-          <title>${pdfItem.fileName || 'เอกสารแนบ PDF'}</title>
+          <title>${escapeHTML(pdfItem.fileName || 'เอกสารแนบ PDF')}</title>
           <style>
             @page { size: auto; margin: 5mm; }
             body { margin: 0; padding: 10px; background: #fff; text-align: center; }
@@ -986,7 +1008,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
             }}
             onClick={() => setNcpTab('active')}
           >
-            กำลังดำเนินการ ({claims.filter(c => c.status !== 'Returned').length})
+            กำลังดำเนินการ ({claimCounts.active})
           </button>
           <button 
             className="btn" 
@@ -1000,7 +1022,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
             }}
             onClick={() => setNcpTab('completed')}
           >
-            ประวัติเคสที่เสร็จสิ้น ({claims.filter(c => c.status === 'Returned').length})
+            ประวัติเคสที่เสร็จสิ้น ({claimCounts.completed})
           </button>
           <button 
             className="btn" 
@@ -1014,7 +1036,7 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
             }}
             onClick={() => setNcpTab('all')}
           >
-            เคสทั้งหมด ({claims.length})
+            เคสทั้งหมด ({claimCounts.all})
           </button>
         </div>
 
@@ -1388,21 +1410,16 @@ const NCP = ({ inventory, items, claims, setClaims }) => {
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.85rem', marginBottom: '0.4rem', color: 'var(--text-secondary)' }}>Lot no. ในคลังพัสดุ</label>
-                {(() => {
-                  const availableEditLots = inventory.filter(i => i.itemName === editingClaim.itemName);
-                  return (
-                    <SearchableSelect
-                      value={editingClaim.lotNo}
-                      placeholder={availableEditLots.length === 0 ? "-- ไม่มี Lot ในคลังพัสดุ --" : "-- เลือก Lot --"}
-                      disabled={availableEditLots.length === 0}
-                      onChange={(val) => setEditingClaim({...editingClaim, lotNo: val})}
-                      options={availableEditLots.map(lot => ({
-                        value: lot.supplierLot,
-                        label: `Supplier: ${lot.supplierLot} ${lot.inhouseLot ? `(QC: ${lot.inhouseLot})` : ''} - คงเหลือ ${lot.remainingQty} ${lot.unit || 'ชิ้น'} (${lot.location})`
-                      }))}
-                    />
-                  );
-                })()}
+                <SearchableSelect
+                  value={editingClaim.lotNo}
+                  placeholder={availableEditLots.length === 0 ? "-- ไม่มี Lot ในคลังพัสดุ --" : "-- เลือก Lot --"}
+                  disabled={availableEditLots.length === 0}
+                  onChange={(val) => setEditingClaim({...editingClaim, lotNo: val})}
+                  options={availableEditLots.map(lot => ({
+                    value: lot.supplierLot,
+                    label: `Supplier: ${lot.supplierLot} ${lot.inhouseLot ? `(QC: ${lot.inhouseLot})` : ''} - คงเหลือ ${lot.remainingQty} ${lot.unit || 'ชิ้น'} (${lot.location})`
+                  }))}
+                />
               </div>
             </div>
 
@@ -1615,6 +1632,7 @@ const ImageUploader = ({ label, images, onUpload, onRemove, onPreview }) => {
             onChange={e => {
               if (e.target.files) {
                 Array.from(e.target.files).forEach(file => onUpload(file));
+                e.target.value = '';
               }
             }} 
           />
@@ -1753,6 +1771,7 @@ const ImageThumb = ({ label, images, onUpdate, onRemove, onClick }) => {
             onChange={e => {
               if (e.target.files) {
                 Array.from(e.target.files).forEach(file => onUpdate(file));
+                e.target.value = '';
               }
             }} 
           />

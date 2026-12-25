@@ -6,6 +6,7 @@ export const sanitizeForFirestore = (val) => {
   if (val === undefined) return null;
   if (val === null) return null;
   if (typeof val !== 'object') return val;
+  if (val instanceof Date) return val;
 
   if (Array.isArray(val)) {
     return val.map(item => sanitizeForFirestore(item));

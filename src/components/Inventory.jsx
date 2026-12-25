@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Loader2, Search, ChevronUp, History, Settings, Save, Trash2, AlertTriangle, FileSpreadsheet, Camera, Cloud, RefreshCw, X } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import Pagination from './Pagination';
@@ -39,10 +39,8 @@ const Inventory = ({
   inventory = [], 
   setInventory, 
   items, 
-  agreements, 
   isSyncing = false, 
   isAdmin = false, 
-  currentUser = null,
   isDataFromCache = false,
   lastCloudSync = null,
   isRefreshing = false,
@@ -65,9 +63,47 @@ const Inventory = ({
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
-  React.useEffect(() => {
+  // Filter change helpers that reset pagination to page 1 cleanly
+  const updateSearchTerm = useCallback((val) => {
+    setSearchTerm(val);
     setCurrentPage(1);
-  }, [searchTerm, filterQC, filterAcceptance, filterItem, filterStartDate, filterEndDate, filterLocation, filterQtyStatus, filterAgreement, sortType]);
+  }, []);
+  const updateFilterQC = useCallback((val) => {
+    setFilterQC(val);
+    setCurrentPage(1);
+  }, []);
+  const updateFilterAcceptance = useCallback((val) => {
+    setFilterAcceptance(val);
+    setCurrentPage(1);
+  }, []);
+  const updateFilterItem = useCallback((val) => {
+    setFilterItem(val);
+    setCurrentPage(1);
+  }, []);
+  const updateFilterStartDate = useCallback((val) => {
+    setFilterStartDate(val);
+    setCurrentPage(1);
+  }, []);
+  const updateFilterEndDate = useCallback((val) => {
+    setFilterEndDate(val);
+    setCurrentPage(1);
+  }, []);
+  const updateFilterLocation = useCallback((val) => {
+    setFilterLocation(val);
+    setCurrentPage(1);
+  }, []);
+  const updateFilterQtyStatus = useCallback((val) => {
+    setFilterQtyStatus(val);
+    setCurrentPage(1);
+  }, []);
+  const updateFilterAgreement = useCallback((val) => {
+    setFilterAgreement(val);
+    setCurrentPage(1);
+  }, []);
+  const updateSortType = useCallback((val) => {
+    setSortType(val);
+    setCurrentPage(1);
+  }, []);
 
   // Delete States
   const [deleteLotId, setDeleteLotId] = useState(null);
@@ -86,6 +122,8 @@ const Inventory = ({
   const [bulkLocationValue, setBulkLocationValue] = useState('');
   const [bulkLocationDate, setBulkLocationDate] = useState(new Date().toISOString().split('T')[0]);
 
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
   const toggleSelectRow = (id) => {
     setSelectedIds(prev => {
       if (prev.includes(id)) {
@@ -96,14 +134,6 @@ const Inventory = ({
     });
   };
 
-  const toggleSelectAll = (filteredSortedIds) => {
-    if (selectedIds.length === filteredSortedIds.length) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(filteredSortedIds);
-    }
-  };
-
   const handleBulkUpdate = () => {
     if (selectedIds.length === 0) return;
     if (!bulkUpdateQC && !bulkUpdateAcceptance && !bulkUpdateLocation) {
@@ -112,8 +142,9 @@ const Inventory = ({
     }
     
     const nowIso = new Date().toISOString();
+    const selectedStringIdSet = new Set(selectedIds.map(String));
     setInventory(prev => prev.map(item => {
-      if (selectedIds.some(sId => String(sId) === String(item.id))) {
+      if (selectedStringIdSet.has(String(item.id))) {
         const updated = { ...item, updatedAt: nowIso };
         if (bulkUpdateQC) {
           updated.qcStatus = bulkQCValue;
@@ -149,12 +180,32 @@ const Inventory = ({
   const [editAcceptanceDate, setEditAcceptanceDate] = useState('');
   const [editLocationDate, setEditLocationDate] = useState('');
 
-  // Get unique items for filter dropdown
-  const uniqueItems = Array.from(new Set(inventory.map(i => i.itemName)));
-  // Get unique locations for filter dropdown
-  const uniqueLocations = Array.from(new Set(inventory.map(i => i.location).filter(Boolean)));
-  // Get unique agreement IDs for filter dropdown
-  const uniqueAgreements = Array.from(new Set(inventory.map(i => i.agreementId).filter(Boolean)));
+  // Get unique items, locations, and agreement IDs for filter dropdowns
+  const uniqueItems = useMemo(
+    () => Array.from(new Set(inventory.map(i => i?.itemName).filter(Boolean))),
+    [inventory]
+  );
+  const uniqueLocations = useMemo(
+    () => Array.from(new Set(inventory.map(i => i?.location).filter(Boolean))),
+    [inventory]
+  );
+  const uniqueAgreements = useMemo(
+    () => Array.from(new Set(inventory.map(i => i?.agreementId).filter(Boolean))),
+    [inventory]
+  );
+
+  const inventoryById = useMemo(() => {
+    const map = new Map();
+    inventory.forEach(item => {
+      if (item) map.set(item.id, item);
+    });
+    return map;
+  }, [inventory]);
+
+  const deleteTargetLot = useMemo(
+    () => (deleteLotId !== null ? inventoryById.get(deleteLotId) : null),
+    [deleteLotId, inventoryById]
+  );
 
   const handleUpdateStatus = (id) => {
     const nowIso = new Date().toISOString();
@@ -182,9 +233,9 @@ const Inventory = ({
       setExpandedRow(null);
     } else {
       setExpandedRow(item.id);
-      setEditQC(item.qcStatus);
+      setEditQC(item.qcStatus || 'Quarantine');
       setEditAcceptance(item.acceptanceStatus || '');
-      setEditLocation(item.location);
+      setEditLocation(item.location || '');
       setEditRemarks(item.remarks || '');
       setEditQCDate(item.qcUpdateDate || new Date().toISOString().split('T')[0]);
       setEditAcceptanceDate(item.acceptanceUpdateDate || new Date().toISOString().split('T')[0]);
@@ -192,85 +243,95 @@ const Inventory = ({
     }
   };
 
-  const filteredInventory = inventory.filter(item => {
-    const matchesSearch = item.itemName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        item.supplierLot.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        item.inhouseLot.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        (item.agreementId || '').toLowerCase().includes(searchTerm.toLowerCase());
-    
-    const matchesQC = filterQC === 'All' || item.qcStatus === filterQC;
-    const matchesAcceptance = filterAcceptance === 'All' || (item.acceptanceStatus || '') === filterAcceptance;
-    const matchesItem = filterItem === 'All' || item.itemName === filterItem;
+  const filteredInventory = useMemo(() => {
+    const term = searchTerm.toLowerCase();
+    return inventory.filter(item => {
+      if (!item) return false;
+      const matchesSearch = !term ||
+                          (item.itemName || '').toLowerCase().includes(term) ||
+                          (item.supplierLot || '').toLowerCase().includes(term) ||
+                          (item.inhouseLot || '').toLowerCase().includes(term) ||
+                          (item.agreementId || '').toLowerCase().includes(term);
+      
+      const matchesQC = filterQC === 'All' || item.qcStatus === filterQC;
+      const matchesAcceptance = filterAcceptance === 'All' || (item.acceptanceStatus || '') === filterAcceptance;
+      const matchesItem = filterItem === 'All' || item.itemName === filterItem;
 
-    let matchesDate = true;
-    if (filterStartDate) {
-      matchesDate = matchesDate && item.date >= filterStartDate;
-    }
-    if (filterEndDate) {
-      matchesDate = matchesDate && item.date <= filterEndDate;
-    }
+      let matchesDate = true;
+      if (filterStartDate) {
+        matchesDate = matchesDate && (item.date || '') >= filterStartDate;
+      }
+      if (filterEndDate) {
+        matchesDate = matchesDate && (item.date || '') <= filterEndDate;
+      }
 
-    const matchesLocation = filterLocation === 'All' || item.location === filterLocation;
-    
-    let matchesQtyStatus = true;
-    if (filterQtyStatus === 'InStock') {
-      matchesQtyStatus = Number(item.remainingQty) > 0;
-    } else if (filterQtyStatus === 'OutOfStock') {
-      matchesQtyStatus = Number(item.remainingQty) <= 0;
-    }
+      const matchesLocation = filterLocation === 'All' || item.location === filterLocation;
+      
+      let matchesQtyStatus = true;
+      if (filterQtyStatus === 'InStock') {
+        matchesQtyStatus = Number(item.remainingQty) > 0;
+      } else if (filterQtyStatus === 'OutOfStock') {
+        matchesQtyStatus = Number(item.remainingQty) <= 0;
+      }
 
-    const matchesAgreement = filterAgreement === 'All' || (item.agreementId || '') === filterAgreement;
+      const matchesAgreement = filterAgreement === 'All' || (item.agreementId || '') === filterAgreement;
 
-    return matchesSearch && matchesQC && matchesAcceptance && matchesItem && matchesDate && matchesLocation && matchesQtyStatus && matchesAgreement;
-  });
+      return matchesSearch && matchesQC && matchesAcceptance && matchesItem && matchesDate && matchesLocation && matchesQtyStatus && matchesAgreement;
+    });
+  }, [inventory, searchTerm, filterQC, filterAcceptance, filterItem, filterStartDate, filterEndDate, filterLocation, filterQtyStatus, filterAgreement]);
 
-  const sortedInventory = [...filteredInventory].sort((a, b) => {
-    if (sortType === 'name-asc') {
-      return a.itemName.localeCompare(b.itemName, 'th');
-    }
-    if (sortType === 'name-desc') {
-      return b.itemName.localeCompare(a.itemName, 'th');
-    }
-    if (sortType === 'date-asc') {
-      return (a.date || '').localeCompare(b.date || '');
-    }
-    if (sortType === 'date-desc') {
-      return (b.date || '').localeCompare(a.date || '');
-    }
-    if (sortType === 'supplierLot-asc') {
-      return (a.supplierLot || '').localeCompare(b.supplierLot || '', 'th');
-    }
-    if (sortType === 'supplierLot-desc') {
-      return (b.supplierLot || '').localeCompare(a.supplierLot || '', 'th');
-    }
-    if (sortType === 'inhouseLot-asc') {
-      return (a.inhouseLot || '').localeCompare(b.inhouseLot || '', 'th');
-    }
-    if (sortType === 'inhouseLot-desc') {
-      return (b.inhouseLot || '').localeCompare(a.inhouseLot || '', 'th');
-    }
-    if (sortType === 'agreement-asc') {
-      return (a.agreementId || '').localeCompare(b.agreementId || '', 'th');
-    }
-    if (sortType === 'agreement-desc') {
-      return (b.agreementId || '').localeCompare(a.agreementId || '', 'th');
-    }
-    return 0;
-  });
+  const sortedInventory = useMemo(() => {
+    return [...filteredInventory].sort((a, b) => {
+      if (sortType === 'name-asc') {
+        return (a.itemName || '').localeCompare(b.itemName || '', 'th');
+      }
+      if (sortType === 'name-desc') {
+        return (b.itemName || '').localeCompare(a.itemName || '', 'th');
+      }
+      if (sortType === 'date-asc') {
+        return (a.date || '').localeCompare(b.date || '');
+      }
+      if (sortType === 'date-desc') {
+        return (b.date || '').localeCompare(a.date || '');
+      }
+      if (sortType === 'supplierLot-asc') {
+        return (a.supplierLot || '').localeCompare(b.supplierLot || '', 'th');
+      }
+      if (sortType === 'supplierLot-desc') {
+        return (b.supplierLot || '').localeCompare(a.supplierLot || '', 'th');
+      }
+      if (sortType === 'inhouseLot-asc') {
+        return (a.inhouseLot || '').localeCompare(b.inhouseLot || '', 'th');
+      }
+      if (sortType === 'inhouseLot-desc') {
+        return (b.inhouseLot || '').localeCompare(a.inhouseLot || '', 'th');
+      }
+      if (sortType === 'agreement-asc') {
+        return (a.agreementId || '').localeCompare(b.agreementId || '', 'th');
+      }
+      if (sortType === 'agreement-desc') {
+        return (b.agreementId || '').localeCompare(a.agreementId || '', 'th');
+      }
+      return 0;
+    });
+  }, [filteredInventory, sortType]);
 
   const effectivePageSize = pageSize === 'all' ? sortedInventory.length : Number(pageSize);
-  const paginatedInventory = React.useMemo(() => {
-    if (pageSize === 'all') return sortedInventory;
-    const start = (currentPage - 1) * effectivePageSize;
-    return sortedInventory.slice(start, start + effectivePageSize);
-  }, [sortedInventory, currentPage, effectivePageSize, pageSize]);
+  const totalPages = pageSize === 'all' || effectivePageSize <= 0 ? 1 : Math.max(1, Math.ceil(sortedInventory.length / effectivePageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
 
-  const selectedTotals = React.useMemo(() => {
-    let totalReceived = {};
-    let totalRemaining = {};
+  const paginatedInventory = useMemo(() => {
+    if (pageSize === 'all') return sortedInventory;
+    const start = (safeCurrentPage - 1) * effectivePageSize;
+    return sortedInventory.slice(start, start + effectivePageSize);
+  }, [sortedInventory, safeCurrentPage, effectivePageSize, pageSize]);
+
+  const selectedTotals = useMemo(() => {
+    const totalReceived = {};
+    const totalRemaining = {};
     
     selectedIds.forEach(id => {
-      const item = inventory.find(i => i.id === id);
+      const item = inventoryById.get(id);
       if (item && !item.isCancelled) {
         const unit = item.unit || 'ชิ้น';
         const received = Number(item.quantity) || 0;
@@ -285,7 +346,7 @@ const Inventory = ({
       received: totalReceived,
       remaining: totalRemaining
     };
-  }, [selectedIds, inventory]);
+  }, [selectedIds, inventoryById]);
 
   const handleExportStockReport = async () => {
     try {
@@ -478,6 +539,7 @@ const Inventory = ({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       
     } catch (error) {
       console.error("Failed to generate stock report:", error);
@@ -512,12 +574,12 @@ const Inventory = ({
               placeholder="ค้นหาตามชื่อสินค้า หรือ Lot no..." 
               style={{ border: 'none', background: 'transparent', padding: '0.45rem 0.15rem', width: '100%', minWidth: 0, outline: 'none', fontSize: '0.9rem' }}
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => updateSearchTerm(e.target.value)}
             />
             {searchTerm && (
               <button
                 type="button"
-                onClick={() => setSearchTerm('')}
+                onClick={() => updateSearchTerm('')}
                 title="ล้างคำค้นหา"
                 style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.15rem', display: 'flex', alignItems: 'center', flexShrink: 0 }}
               >
@@ -600,7 +662,7 @@ const Inventory = ({
             <FileSpreadsheet size={16} />
             ออกรายงานคลังสินค้า (Excel)
           </button>
-          {(searchTerm || filterQC !== 'All' || filterAcceptance !== 'All' || filterItem !== 'All' || filterStartDate || filterEndDate || filterLocation !== 'All' || filterQtyStatus !== 'All' || sortType !== 'date-desc') && (
+          {(searchTerm || filterQC !== 'All' || filterAcceptance !== 'All' || filterItem !== 'All' || filterStartDate || filterEndDate || filterLocation !== 'All' || filterQtyStatus !== 'All' || filterAgreement !== 'All' || sortType !== 'date-desc') && (
             <button 
               className="btn btn-secondary" 
               style={{ padding: '0.4rem 0.8rem', fontSize: '0.75rem' }}
@@ -613,7 +675,9 @@ const Inventory = ({
                 setFilterEndDate('');
                 setFilterLocation('All');
                 setFilterQtyStatus('All');
+                setFilterAgreement('All');
                 setSortType('date-desc');
+                setCurrentPage(1);
               }}
             >
               ล้างตัวกรองทั้งหมด
@@ -630,12 +694,13 @@ const Inventory = ({
                 <input 
                   type="checkbox"
                   style={{ cursor: 'pointer', width: '18px', height: '18px' }}
-                  checked={paginatedInventory.length > 0 && paginatedInventory.every(item => selectedIds.includes(item.id))}
+                  checked={paginatedInventory.length > 0 && paginatedInventory.every(item => selectedIdSet.has(item.id))}
                   onChange={() => {
                     const pageIds = paginatedInventory.map(item => item.id);
-                    const allSelected = pageIds.length > 0 && pageIds.every(id => selectedIds.includes(id));
+                    const allSelected = pageIds.length > 0 && pageIds.every(id => selectedIdSet.has(id));
                     if (allSelected) {
-                      setSelectedIds(prev => prev.filter(id => !pageIds.includes(id)));
+                      const pageIdSet = new Set(pageIds);
+                      setSelectedIds(prev => prev.filter(id => !pageIdSet.has(id)));
                     } else {
                       setSelectedIds(prev => Array.from(new Set([...prev, ...pageIds])));
                     }
@@ -647,7 +712,7 @@ const Inventory = ({
                   <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>วันที่รับ (ช่วง)</span>
                   <select 
                     value={sortType.startsWith('date-') ? sortType : 'date-desc'} 
-                    onChange={(e) => setSortType(e.target.value)}
+                    onChange={(e) => updateSortType(e.target.value)}
                     style={{ 
                       width: 'fit-content', 
                       padding: '0 0.2rem', 
@@ -670,14 +735,14 @@ const Inventory = ({
                     <input 
                       type="date" 
                       value={filterStartDate} 
-                      onChange={(e) => setFilterStartDate(e.target.value)} 
+                      onChange={(e) => updateFilterStartDate(e.target.value)} 
                       style={{ padding: '0.2rem', fontSize: '0.65rem', height: '24px', width: '100%', maxWidth: '105px', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px' }} 
                     />
                     <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)', paddingLeft: '0.1rem' }}>ถึง</span>
                     <input 
                       type="date" 
                       value={filterEndDate} 
-                      onChange={(e) => setFilterEndDate(e.target.value)} 
+                      onChange={(e) => updateFilterEndDate(e.target.value)} 
                       style={{ padding: '0.2rem', fontSize: '0.65rem', height: '24px', width: '100%', maxWidth: '105px', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px' }} 
                     />
                   </div>
@@ -690,7 +755,7 @@ const Inventory = ({
                     value={sortType.startsWith('name-') ? sortType : 'none'} 
                     onChange={(e) => {
                       const val = e.target.value;
-                      setSortType(val === 'none' ? 'date-desc' : val);
+                      updateSortType(val === 'none' ? 'date-desc' : val);
                     }}
                     style={{ 
                       width: 'fit-content', 
@@ -713,7 +778,7 @@ const Inventory = ({
                   </select>
                   <select 
                     value={filterItem} 
-                    onChange={(e) => setFilterItem(e.target.value)}
+                    onChange={(e) => updateFilterItem(e.target.value)}
                     style={{ padding: '0.2rem', fontSize: '0.7rem', height: '24px', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', width: '100%', minWidth: '150px' }}
                   >
                     <option value="All">ทั้งหมด</option>
@@ -728,7 +793,7 @@ const Inventory = ({
                     value={sortType.startsWith('supplierLot-') ? sortType : 'none'} 
                     onChange={(e) => {
                       const val = e.target.value;
-                      setSortType(val === 'none' ? 'date-desc' : val);
+                      updateSortType(val === 'none' ? 'date-desc' : val);
                     }}
                     style={{ 
                       width: 'fit-content', 
@@ -757,7 +822,7 @@ const Inventory = ({
                     value={sortType.startsWith('inhouseLot-') ? sortType : 'none'} 
                     onChange={(e) => {
                       const val = e.target.value;
-                      setSortType(val === 'none' ? 'date-desc' : val);
+                      updateSortType(val === 'none' ? 'date-desc' : val);
                     }}
                     style={{ 
                       width: 'fit-content', 
@@ -786,7 +851,7 @@ const Inventory = ({
                     value={sortType.startsWith('agreement-') ? sortType : 'none'} 
                     onChange={(e) => {
                       const val = e.target.value;
-                      setSortType(val === 'none' ? 'date-desc' : val);
+                      updateSortType(val === 'none' ? 'date-desc' : val);
                     }}
                     style={{ 
                       width: 'fit-content', 
@@ -808,7 +873,7 @@ const Inventory = ({
                   </select>
                   <select 
                     value={filterAgreement} 
-                    onChange={(e) => setFilterAgreement(e.target.value)}
+                    onChange={(e) => updateFilterAgreement(e.target.value)}
                     style={{ padding: '0.2rem', fontSize: '0.7rem', height: '24px', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', minWidth: '90px' }}
                   >
                     <option value="All">ทั้งหมด</option>
@@ -822,7 +887,7 @@ const Inventory = ({
                   <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>สถานะ QC</span>
                   <select 
                     value={filterQC} 
-                    onChange={(e) => setFilterQC(e.target.value)}
+                    onChange={(e) => updateFilterQC(e.target.value)}
                     style={{ padding: '0.2rem', fontSize: '0.7rem', height: '24px', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', minWidth: '90px' }}
                   >
                     <option value="All">ทั้งหมด</option>
@@ -837,7 +902,7 @@ const Inventory = ({
                   <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>ที่เก็บ</span>
                   <select 
                     value={filterLocation} 
-                    onChange={(e) => setFilterLocation(e.target.value)}
+                    onChange={(e) => updateFilterLocation(e.target.value)}
                     style={{ padding: '0.2rem', fontSize: '0.7rem', height: '24px', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', minWidth: '90px' }}
                   >
                     <option value="All">ทั้งหมด</option>
@@ -850,7 +915,7 @@ const Inventory = ({
                   <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>คงเหลือ / จำนวนรับ</span>
                   <select 
                     value={filterQtyStatus} 
-                    onChange={(e) => setFilterQtyStatus(e.target.value)}
+                    onChange={(e) => updateFilterQtyStatus(e.target.value)}
                     style={{ padding: '0.2rem', fontSize: '0.7rem', height: '24px', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', minWidth: '90px' }}
                   >
                     <option value="All">ทั้งหมด</option>
@@ -864,7 +929,7 @@ const Inventory = ({
                   <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>สถานะจัดซื้อ / วางบิล</span>
                   <select 
                     value={filterAcceptance} 
-                    onChange={(e) => setFilterAcceptance(e.target.value)}
+                    onChange={(e) => updateFilterAcceptance(e.target.value)}
                     style={{ padding: '0.2rem', fontSize: '0.7rem', height: '24px', background: 'var(--input-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: '4px', minWidth: '110px' }}
                   >
                     <option value="All">ทั้งหมด</option>
@@ -889,7 +954,7 @@ const Inventory = ({
                       <input 
                         type="checkbox"
                         style={{ cursor: 'pointer', width: '18px', height: '18px' }}
-                        checked={selectedIds.includes(item.id)}
+                        checked={selectedIdSet.has(item.id)}
                         onChange={() => toggleSelectRow(item.id)}
                       />
                     </td>
@@ -912,7 +977,7 @@ const Inventory = ({
                       {item.isCancelled ? (
                         <span className="status-badge" style={{ backgroundColor: 'rgba(239, 68, 68, 0.15)', color: '#ef4444' }}>ยกเลิกแล้ว</span>
                       ) : (
-                        <span className={`status-badge status-${item.qcStatus.toLowerCase()}`}>{item.qcStatus}</span>
+                        <span className={`status-badge status-${(item.qcStatus || 'Quarantine').toLowerCase()}`}>{item.qcStatus || 'Quarantine'}</span>
                       )}
                       {item.qcUpdateDate && <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Update: {formatDateToDDMMYYYY(item.qcUpdateDate)}</div>}
                     </td>
@@ -1156,11 +1221,14 @@ const Inventory = ({
           </tbody>
         </table>
         <Pagination
-          currentPage={currentPage}
+          currentPage={safeCurrentPage}
           totalItems={sortedInventory.length}
           pageSize={pageSize}
           onPageChange={setCurrentPage}
-          onPageSizeChange={setPageSize}
+          onPageSizeChange={(newSize) => {
+            setPageSize(newSize);
+            setCurrentPage(1);
+          }}
           itemName="Lot พัสดุ"
         />
         <div style={{ 
@@ -1260,9 +1328,9 @@ const Inventory = ({
 
             <p style={{ fontSize: '0.9rem', marginBottom: '1rem', color: 'var(--text-secondary)' }}>
               {isAdmin ? (
-                <>คุณมีสิทธิ์ <strong>ผู้ดูแลระบบ (Admin)</strong> สามารถกดยืนยันเพื่อลบ Lot: <strong>{inventory.find(i => i.id === deleteLotId)?.itemName} (Lot: {inventory.find(i => i.id === deleteLotId)?.supplierLot || inventory.find(i => i.id === deleteLotId)?.inhouseLot})</strong></>
+                <>คุณมีสิทธิ์ <strong>ผู้ดูแลระบบ (Admin)</strong> สามารถกดยืนยันเพื่อลบ Lot: <strong>{deleteTargetLot?.itemName} (Lot: {deleteTargetLot?.supplierLot || deleteTargetLot?.inhouseLot})</strong></>
               ) : (
-                <>กรุณากรอกรหัสผ่านเพื่อยืนยันการลบ Lot: <strong>{inventory.find(i => i.id === deleteLotId)?.itemName} (Lot: {inventory.find(i => i.id === deleteLotId)?.supplierLot || inventory.find(i => i.id === deleteLotId)?.inhouseLot})</strong></>
+                <>กรุณากรอกรหัสผ่านเพื่อยืนยันการลบ Lot: <strong>{deleteTargetLot?.itemName} (Lot: {deleteTargetLot?.supplierLot || deleteTargetLot?.inhouseLot})</strong></>
               )}
             </p>
 
@@ -1555,7 +1623,7 @@ const Inventory = ({
         isOpen={isCameraOpen}
         onClose={() => setIsCameraOpen(false)}
         onSelectMatch={(keyword) => {
-          setSearchTerm(keyword);
+          updateSearchTerm(keyword);
         }}
         inventory={inventory}
         items={items}

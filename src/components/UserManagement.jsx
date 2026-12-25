@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { 
   Users, 
   ShieldCheck, 
@@ -8,39 +8,30 @@ import {
   Trash2, 
   CheckCircle2, 
   XCircle, 
-  AlertTriangle, 
   Search, 
-  UserPlus, 
-  Loader2, 
-  RefreshCw,
-  Mail,
-  ShieldAlert,
-  Calendar
+  Loader2
 } from 'lucide-react';
 import { 
   collection, 
   doc, 
-  setDoc, 
   updateDoc, 
   deleteDoc, 
   onSnapshot 
 } from 'firebase/firestore';
 
-const UserManagement = ({ db, currentUser, isAdmin }) => {
+const UserManagement = ({ db, currentUser }) => {
   const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loadedDb, setLoadedDb] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeFilter, setActiveFilter] = useState('all'); // 'all' | 'pending' | 'approved' | 'admin'
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
+  const loading = Boolean(db) && loadedDb !== db;
+
   // Subscribe to users collection in real time
   useEffect(() => {
-    if (!db) {
-      setLoading(false);
-      return;
-    }
+    if (!db) return undefined;
 
-    setLoading(true);
     const usersRef = collection(db, 'users');
     const unsubscribe = onSnapshot(usersRef, (snapshot) => {
       const list = [];
@@ -57,10 +48,10 @@ const UserManagement = ({ db, currentUser, isAdmin }) => {
         return timeB - timeA;
       });
       setUsers(list);
-      setLoading(false);
+      setLoadedDb(db);
     }, (error) => {
       console.error("Error listening to users collection:", error);
-      setLoading(false);
+      setLoadedDb(db);
     });
 
     return () => unsubscribe();
